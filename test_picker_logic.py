@@ -17,10 +17,13 @@ from picker_logic import (
     UNKNOWN_DEVICE_MESSAGE,
     MODE_AUTOMATIC,
     MODE_MANUAL,
+    PORT_STATUS_NO_PORTS,
     apply_device_pick,
     apply_header_button_click,
+    automated_table_is_empty,
     bottom_port_status_fields_from_device,
     bottom_port_status_fields_from_serial_settings,
+    bottom_port_status_for_visible_rows,
     bottom_port_status_text,
     format_identify_error,
     format_identify_reply_preview,
@@ -60,6 +63,8 @@ from picker_logic import (
     open_button_text,
     picker_control_state,
     picker_device_label,
+    port_combo_display,
+    port_combo_values,
     port_event_message,
     port_status_size_samples,
     port_status_text,
@@ -437,6 +442,12 @@ class OpenButtonAndControlStateTests(unittest.TestCase):
         self.assertFalse(state["select"])
         self.assertEqual(state["open_label"], "Open")
         self.assertEqual(state["status"], "None Available")
+        empty_rows = visible_tree_rows([], include_in_use=False)
+        empty_state = picker_control_state(
+            has_ports=not automated_table_is_empty(empty_rows)
+        )
+        self.assertFalse(empty_state["open"])
+        self.assertFalse(empty_state["select"])
 
     def test_open_port_locks_settings_and_enables_identify(self):
         state = picker_control_state(
@@ -854,6 +865,7 @@ class IdentifyFailureOrdinalTests(unittest.TestCase):
         )
         self.assertIn("COM256 - Failed to open", port_status_size_samples())
         self.assertIn("COM8   115,200   8 - N - 1 - N", port_status_size_samples())
+        self.assertIn("No Ports available", port_status_size_samples())
         self.assertGreaterEqual(
             len(longest_port_status_text()),
             len("COM256 - Failed to open"),
@@ -1152,6 +1164,134 @@ class HandoffPayloadTests(unittest.TestCase):
             set(payload["device"]),
             {"manufacturer", "model", "short_description"},
         )
+
+
+class EmptyAutomatedListTests(unittest.TestCase):
+    in_use_only = (
+        ("In Use", "COM5", "id"),
+        ("In Use", "COM7", "id"),
+    )
+    mixed = (
+        ("Available", "COM10", "id"),
+        ("In Use", "COM5", "id"),
+        ("Open", "COM4", "id"),
+    )
+
+    def test_empty_means_shown_rows_including_in_use_filter(self):
+        self.assertTrue(automated_table_is_empty([]))
+        self.assertTrue(automated_table_is_empty(()))
+        self.assertTrue(automated_table_is_empty(None))
+        hidden = visible_tree_rows(self.in_use_only, include_in_use=False)
+        self.assertEqual(hidden, [])
+        self.assertTrue(automated_table_is_empty(hidden))
+        shown = visible_tree_rows(self.in_use_only, include_in_use=True)
+        self.assertFalse(automated_table_is_empty(shown))
+        mixed_shown = visible_tree_rows(self.mixed, include_in_use=False)
+        self.assertFalse(automated_table_is_empty(mixed_shown))
+        self.assertNotIn("COM5", [row[1] for row in mixed_shown])
+
+    def test_empty_dropdown_has_no_entries_and_blank_display(self):
+        hidden = visible_tree_rows(self.in_use_only, include_in_use=False)
+        leftover = dropdown_ports(
+            [(row[0], row[1]) for row in self.in_use_only],
+            include_in_use=False,
+            extra=("COM5",),
+        )
+        self.assertEqual(leftover, ["COM5"])
+        values = port_combo_values(hidden, leftover)
+        self.assertEqual(values, ())
+        self.assertEqual(port_combo_display(values, "COM5"), "")
+        self.assertEqual(port_combo_display(values, "No Ports Available"), "")
+        self.assertNotIn("No Ports Available", values)
+
+    def test_non_empty_dropdown_keeps_existing_port_list(self):
+        rows = visible_tree_rows(self.mixed, include_in_use=False)
+        ports = dropdown_ports(
+            [(row[0], row[1]) for row in self.mixed], include_in_use=False
+        )
+        values = port_combo_values(rows, ports)
+        self.assertEqual(values, tuple(ports))
+        self.assertEqual(values, ("COM4", "COM10"))
+        self.assertEqual(port_combo_display(values, "COM10"), "COM10")
+        self.assertEqual(port_combo_display(values, None), "COM4")
+        self.assertEqual(port_combo_display(values, "COM99"), "COM4")
+
+    def test_empty_disables_open_and_select(self):
+        state = picker_control_state(
+            has_ports=not automated_table_is_empty([]),
+            selected_port="COM4",
+            held=True,
+        )
+        self.assertFalse(state["open"])
+        self.assertFalse(state["select"])
+        self.assertEqual(state["open_label"], "Open")
+
+    def test_non_empty_keeps_existing_enable_rules(self):
+        rows = visible_tree_rows(self.mixed, include_in_use=False)
+        has_ports = not automated_table_is_empty(rows)
+        available = picker_control_state(
+            has_ports=has_ports,
+            selected_port="COM10",
+            port_status="Available",
+        )
+        self.assertTrue(available["open"])
+        self.assertTrue(available["select"])
+        self.assertEqual(available["open_label"], "Open")
+        held = picker_control_state(
+            has_ports=has_ports,
+            selected_port="COM4",
+            port_status="Open",
+            held=True,
+        )
+        self.assertTrue(held["open"])
+        self.assertEqual(held["open_label"], "Close")
+        self.assertTrue(held["select"])
+        in_use = picker_control_state(
+            has_ports=True,
+            selected_port="COM5",
+            port_status="In Use",
+        )
+        self.assertFalse(in_use["open"])
+        self.assertEqual(in_use["open_label"], "In Use")
+        self.assertTrue(in_use["select"])
+
+    def test_empty_port_status_is_no_ports_available(self):
+        self.assertEqual(PORT_STATUS_NO_PORTS, "No Ports available")
+        self.assertEqual(
+            bottom_port_status_for_visible_rows([], "COM8", "opened", baud=115200),
+            "No Ports available",
+        )
+        self.assertEqual(
+            bottom_port_status_for_visible_rows((), None),
+            "No Ports available",
+        )
+        self.assertNotEqual(PORT_STATUS_NO_PORTS, "No Ports Available")
+        self.assertNotEqual(PORT_STATUS_NO_PORTS, "None Available")
+
+    def test_non_empty_port_status_unchanged(self):
+        rows = visible_tree_rows(self.mixed, include_in_use=True)
+        self.assertEqual(
+            bottom_port_status_for_visible_rows(rows, "COM8"),
+            bottom_port_status_text("COM8"),
+        )
+        self.assertEqual(
+            bottom_port_status_for_visible_rows(
+                rows,
+                "COM8",
+                "opened",
+                baud=115200,
+                data_bits=8,
+                parity="N",
+                stop_bits=1,
+            ),
+            "COM8   115,200   8 - N - 1 - N",
+        )
+        self.assertEqual(
+            bottom_port_status_for_visible_rows(rows, "COM8", "failed"),
+            "COM8 - Failed to open",
+        )
+        self.assertEqual(bottom_port_status_text(None), "")
+        self.assertEqual(bottom_port_status_text("No Ports Available"), "")
 
 
 if __name__ == "__main__":

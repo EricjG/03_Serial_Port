@@ -80,6 +80,9 @@ PORT_STATUS_CLOSED = "Closed"
 PORT_STATUS_OPENED = "Opened"
 PORT_STATUS_FAILED = "Failed"
 PORT_STATUS_UNKNOWN = "Unknown"
+# Bottom Port Status while the Automated table has no shown rows.
+# Capitalization is Eric's: Ports capital, available lowercase.
+PORT_STATUS_NO_PORTS = "No Ports available"
 
 DEVICE_STATUS_UNIDENTIFIED = "Nothing Identified"
 DEVICE_STATUS_IDENTIFIED = "Identified"
@@ -717,7 +720,7 @@ def bottom_port_status_text(
     Open failed: `COM8 - Failed to open`.
     """
     name = "" if port is None else str(port).strip()
-    if not name or name == "No Ports Available":
+    if not name or name in ("No Ports Available", PORT_STATUS_NO_PORTS):
         return ""
     kind = normalize_bottom_port_status_kind(kind)
     if kind == PORT_STATUS_KIND_FAILED:
@@ -811,7 +814,7 @@ def port_status_size_samples(*extra):
             catalog.extend(str(text) for text in item if text)
         else:
             catalog.append(str(item))
-    return _unique_texts(built, catalog)
+    return _unique_texts(built, (PORT_STATUS_NO_PORTS,), catalog)
 
 
 def device_status_size_samples(*extra):
@@ -1109,6 +1112,59 @@ def visible_tree_rows(rows, include_in_use, extra=()):
         visible.append(row)
     visible.sort(key=lambda row: (STATUS_RANK.get(row[0], 9), natural_port_sort_key(row[1])))
     return visible
+
+
+def automated_table_is_empty(visible_rows):
+    """True when the Automated table has no shown rows (including filter-hidden)."""
+    return not bool(visible_rows)
+
+
+def port_combo_values(visible_rows, ports=()):
+    """Manually Port dropdown entries.
+
+    Empty Automated table → no entries and no placeholder label. Otherwise the
+    usual dropdown_ports list.
+    """
+    if automated_table_is_empty(visible_rows):
+        return ()
+    return tuple(port for port in (ports or ()) if port)
+
+
+def port_combo_display(values, current=None):
+    """Displayed Port combo text. Blank when there are no entries."""
+    values = tuple(port for port in (values or ()) if port)
+    if not values:
+        return ""
+    text = "" if current is None else str(current).strip()
+    if text and text in values:
+        return text
+    return values[0]
+
+
+def bottom_port_status_for_visible_rows(
+    visible_rows,
+    port=None,
+    kind=PORT_STATUS_KIND_SELECTED,
+    baud=None,
+    data_bits=8,
+    parity="N",
+    stop_bits=1,
+    flow_control=None,
+    **fields,
+):
+    """Bottom Port Status. Empty Automated table → 'No Ports available'."""
+    if automated_table_is_empty(visible_rows):
+        return PORT_STATUS_NO_PORTS
+    return bottom_port_status_text(
+        port,
+        kind,
+        baud=baud,
+        data_bits=data_bits,
+        parity=parity,
+        stop_bits=stop_bits,
+        flow_control=flow_control,
+        **fields,
+    )
 
 
 def picker_control_state(has_ports, selected_port=None, port_status=None, held=False):

@@ -1,6 +1,6 @@
 # Serial Port Application UI
 
-Version: 3.18 — Timed initialize.steps + optional wait_for_regex; MB607 enter-command-mode sequence (Nov 28, 2026).
+Version: 3.19 — Empty Automated list: blank Port dropdown, Open/Select disabled, Port Status `No Ports available` (Nov 29, 2026).
 
 ## Colors
 - Window / panels: `#FFFFFF` (white)
@@ -58,7 +58,7 @@ Version: 3.18 — Timed initialize.steps + optional wait_for_regex; MB607 enter-
 - One row: **Port** combo (sized from `/tmp/serialdemo/ttyUSB0`, then shortened by the Baud grow), **Baud** (1.5× the old 8-char width), **Settings**, **Open** at the right. Port shrinks by the same pixel amount Baud grows, so the row width and Open stay put.
 - 16px between those groups
 - **Port** / **Baud** / **Device**: editable (Port, Baud) or readonly (Device) combobox with the same single 1px outline as Settings. No `* All *` or `* Manual Entry *` item. Baud lists the selected port's `serial_ports.json` chip `baud_rates` (or `STANDARD_BAUD_RATES` clipped to that chip's `min_baud`..`max_baud` if `baud_rates` is missing) as full integers with comma thousands separators (`9,600`, `115,200`, `1,000,000`). Typed values strip commas (old `115.2K` still parses). An unknown port (no VID/PID match) uses the standard baud list (no 600). Selecting a device does not shrink this list. The user may still type a rate. Do not add a divider. The Baud box is sized so `1,000,000` fits.
-- **Port** shows `No Ports Available` until a port exists, then defaults to the first **Available** port
+- **Port** dropdown is empty (no entries, blank value) while the Automated table has no shown rows — including when the In Use check-button hides every row. Do not show `No Ports Available` in the dropdown. When rows appear again, it defaults to the first **Available** port
 - Port dropdown lists Available / Open / Identified ports; In Use ports only when the In Use checkbox is on
 - **Settings**: read-only field with the same 1px outline, default `8 - N - 1 - N` (data bits, parity letter, stop bits, flow letter, each joined with ` - `). Parity: **N** None, **E** Even, **O** Odd, **M** Mark, **S** Space. Flow: **N** none, **R** RTS/CTS, **X** XON/XOFF. Width is computed from the longest legal string (`8 - N - 1 - N` / `8 - S - 2 - X`); click opens the dialog
 - **Open** is one 96px button with three states (no port path in the label):
@@ -87,14 +87,14 @@ Version: 3.18 — Timed initialize.steps + optional wait_for_regex; MB607 enter-
 | Open | Disabled | Shows `Close` |
 | Device, Identify, Select | Disabled | Enabled |
 
-When the list is empty, only the header buttons and Exit stay enabled.
+When the list is empty, Open and Select are grayed out with the same `_set_button_enabled` path as other disable rules, and only the header buttons and Exit stay enabled. When rows appear again (Refresh / rescan / unhiding In Use ports), Open and Select follow the usual enable/disable rules above.
 
 ## Bottom row
 - Still inside the orange frame, not in a blue box
 - Left: **Port Status:** [value] and **Device Status:** [value] inline (exception to labels-above)
 - Right: **Select** then **Exit**, each 96px, 8px apart; Exit’s right edge is the common right edge
 - Status fields are 24px high with the same 1px outline, vertically centered with Select / Exit. They are Labels (not character-width entries). After `update_idletasks()`, wrap width is `winfo_reqwidth()` of a temp Label using the widget’s resolved font (`Font(font=widget.cget("font"))` / `nametofont`) for every value the field can show (**Nothing Identified**, **Identified**, **3rd Failure**, **Unknown Device**, plus every Identified device label from `devices.json` + `devices_info.json`, including appended `device_column` text when `append_response` is true, for Device Status; **COM256**, **COM256   1,000,000   8 - S - 2 - X**, **COM256 - Failed to open**, … for Port Status), plus the 1px outline, then rounded up to the 8px grid. Device Status stretches into the free space between Port Status and Select/Exit. If that leftover is still too narrow for the longest label, the window minimum width grows so the text is never clipped.
-- Port Status: clicking a list row (or picking the port) shows just the port, e.g. `COM8`. After Identify/Scan confirms a device on that port, it shows `COM8   115,200   8 - N - 1 - N` — three spaces between groups: port, comma baud (`300`, `1,200`, `9,600`, `19,200`, `115,200`, `460,800`, `921,600`, `1,000,000`, …), then the same Settings string (data - parity - stop - flow). After Open succeeds, the same format uses the settings the port was opened with. If Open fails: `COM8 - Failed to open`. Picking a Device does **not** change Port Status. Changing Baud / Port Settings does **not** overwrite an Identified or Opened line.
+- Port Status: clicking a list row (or picking the port) shows just the port, e.g. `COM8`. After Identify/Scan confirms a device on that port, it shows `COM8   115,200   8 - N - 1 - N` — three spaces between groups: port, comma baud (`300`, `1,200`, `9,600`, `19,200`, `115,200`, `460,800`, `921,600`, `1,000,000`, …), then the same Settings string (data - parity - stop - flow). After Open succeeds, the same format uses the settings the port was opened with. If Open fails: `COM8 - Failed to open`. Picking a Device does **not** change Port Status. Changing Baud / Port Settings does **not** overwrite an Identified or Opened line. While the Automated table has no shown rows (no ports, or the In Use filter hides every row), Port Status shows `No Ports available` instead of those click/identify/open/fail strings. When rows appear again, Port Status goes back to the usual text.
 - Device Status words: **Nothing Identified** until Identify or Scan Devices confirms the selected dropdown device on that port, then the same text as that row’s **Serial Driver / Connected Device** cell (manufacturer, model, and short description; plus the formatted `device_column` when `response.append_response` is true). Picking a *different* device in the dropdown returns Device Status to **Nothing Identified** and clears the Identify failure count. Opening an already-identified port does not change Device Status.
 - Identify button failures (same device, try-again): **Failed**, then **2nd Failure**, **3rd Failure**, **4th Failure**, … (normal English ordinals: 11th, 21st, 22nd, 23rd). A successful Scan Devices confirmation of the selected device sets **Identified** and clears the count. A Scan Devices miss does not increment this count
 - If `devices.json` is missing or invalid, Device Status shows that error. Errors from `serial_ports.json` / `devices_info.json` are logged; they do not overwrite a devices.json error

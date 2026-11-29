@@ -1,0 +1,153 @@
+"""Live Tk: empty Automated list blanks Port dropdown, grays Open/Select, status text."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+
+_PROBE = textwrap.dedent(
+    r"""
+    import sys
+    import tkinter as tk
+    from serial_port_app import SerialPortApp
+
+    SerialPortApp.start_initial_scan = lambda self: None
+
+    root = tk.Tk()
+    root.withdraw()
+    app = SerialPortApp(root)
+    root.update_idletasks()
+    failures = []
+
+    def combo_values():
+        raw = app.settings_port_combo.cget("values")
+        if raw is None:
+            return []
+        if isinstance(raw, str):
+            return [part for part in raw.split(" ") if part] if raw else []
+        return [str(item) for item in raw if str(item)]
+
+    def is_disabled(button):
+        return str(button.cget("state")) == str(tk.DISABLED)
+
+    def row(status, port):
+        return (status, port, None, None, "desc", None)
+
+    def set_ports(*rows):
+        app.port_data = list(rows)
+        app.update_ports_from_data()
+        app._refresh_settings_port_list()
+        root.update_idletasks()
+
+    if combo_values():
+        failures.append(f"startup dropdown not empty: {combo_values()!r}")
+    if app.settings_port_var.get() != "":
+        failures.append(f"startup Port value {app.settings_port_var.get()!r} != ''")
+    if "No Ports Available" in combo_values() or app.settings_port_var.get() == "No Ports Available":
+        failures.append("startup still shows No Ports Available in the dropdown")
+    if not is_disabled(app.open_port_button):
+        failures.append("startup Open was not disabled")
+    if not is_disabled(app.select_button):
+        failures.append("startup Select was not disabled")
+    if app.port_status_var.get() != "No Ports available":
+        failures.append(
+            f"startup Port Status {app.port_status_var.get()!r} != 'No Ports available'"
+        )
+
+    set_ports(row("Available", "COM4"), row("In Use", "COM5"))
+    if combo_values() != ["COM4"]:
+        failures.append(f"available dropdown {combo_values()!r} != ['COM4']")
+    if app.settings_port_var.get() != "COM4":
+        failures.append(f"Port value {app.settings_port_var.get()!r} != 'COM4'")
+    if is_disabled(app.open_port_button):
+        failures.append("Open stayed disabled after ports appeared")
+    if is_disabled(app.select_button):
+        failures.append("Select stayed disabled after ports appeared")
+    if app.port_status_var.get() != "COM4":
+        failures.append(f"Port Status {app.port_status_var.get()!r} != 'COM4'")
+
+    app._held_port = "COM4"
+    set_ports()
+    if combo_values():
+        failures.append(f"empty list dropdown not blank: {combo_values()!r}")
+    if app.settings_port_var.get() != "":
+        failures.append(f"empty list Port value {app.settings_port_var.get()!r} != ''")
+    if not is_disabled(app.open_port_button):
+        failures.append("Open not disabled when list became empty while held")
+    if not is_disabled(app.select_button):
+        failures.append("Select not disabled when list became empty while held")
+    if app.port_status_var.get() != "No Ports available":
+        failures.append(
+            f"empty list Port Status {app.port_status_var.get()!r} != 'No Ports available'"
+        )
+
+    app._held_port = None
+    app.show_in_use_var.set(False)
+    set_ports(row("In Use", "COM5"), row("In Use", "COM7"))
+    if app.tree.get_children():
+        failures.append(f"filter-off still shows rows: {app.tree.get_children()}")
+    if combo_values():
+        failures.append(f"filter-off dropdown not empty: {combo_values()!r}")
+    if not is_disabled(app.open_port_button) or not is_disabled(app.select_button):
+        failures.append("filter-off did not disable Open/Select")
+    if app.port_status_var.get() != "No Ports available":
+        failures.append(
+            f"filter-off Port Status {app.port_status_var.get()!r} != 'No Ports available'"
+        )
+
+    app.show_in_use_var.set(True)
+    set_ports(row("In Use", "COM5"), row("In Use", "COM7"))
+    if combo_values() != ["COM5", "COM7"]:
+        failures.append(f"filter-on dropdown {combo_values()!r} != ['COM5', 'COM7']")
+    if is_disabled(app.select_button):
+        failures.append("Select stayed disabled after In Use rows reappeared")
+    if str(app.open_port_button.cget("text")) != "In Use":
+        failures.append(f"Open label {app.open_port_button.cget('text')!r} != 'In Use'")
+    if not is_disabled(app.open_port_button):
+        failures.append("In Use Open should stay grayed")
+
+    root.destroy()
+    if failures:
+        sys.stderr.write("\n".join(failures) + "\n")
+        raise SystemExit(1)
+    """
+)
+
+
+def _tk_available():
+    probe = "import tkinter as tk; r = tk.Tk(); r.destroy()"
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        env=os.environ.copy(),
+    )
+    return result.returncode == 0
+
+
+class EmptyAutomatedListUiTests(unittest.TestCase):
+    @unittest.skipUnless(_tk_available(), "Tk display required (use xvfb-run on Linux)")
+    def test_empty_list_blanks_dropdown_disables_buttons_and_sets_status(self):
+        result = subprocess.run(
+            [sys.executable, "-c", _PROBE],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            env=os.environ.copy(),
+        )
+        self.assertEqual(
+            result.returncode,
+            0,
+            msg=result.stderr or result.stdout or "empty port list probe failed",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

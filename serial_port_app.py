@@ -57,11 +57,14 @@ from picker_logic import (
     PORT_STATUS_KIND_IDENTIFIED,
     PORT_STATUS_KIND_OPENED,
     PORT_STATUS_KIND_SELECTED,
+    PORT_STATUS_NO_PORTS,
     DEVICE_STATUS_UNIDENTIFIED,
     apply_device_pick,
     apply_header_button_click,
+    automated_table_is_empty,
     bottom_port_status_fields_from_device,
     bottom_port_status_fields_from_serial_settings,
+    bottom_port_status_for_visible_rows,
     bottom_port_status_text,
     check_button_char_width,
     count_in_use_ports,
@@ -90,6 +93,8 @@ from picker_logic import (
     port_status_size_samples,
     picker_control_state,
     picker_device_label,
+    port_combo_display,
+    port_combo_values,
     record_identify_failure,
     record_identify_success,
     select_handoff_payload,
@@ -1036,7 +1041,7 @@ class SerialPortApp:
             anchor="w",
         ).pack(anchor="w", pady=(0, UI_GAP))
 
-        self.settings_port_var = tk.StringVar(value=NO_PORTS_LABEL)
+        self.settings_port_var = tk.StringVar(value="")
         self.settings_baud_var = tk.StringVar(value=format_baud_label(115200))
         self.settings_device_var = tk.StringVar(value="")
         self.settings_summary_var = tk.StringVar(value="")
@@ -1058,7 +1063,7 @@ class SerialPortApp:
         port_wrap, self.settings_port_combo = self._outlined_combo(
             port_col,
             self.settings_port_var,
-            [NO_PORTS_LABEL],
+            [],
             port_width,
             editable=True,
         )
@@ -1528,7 +1533,35 @@ class SerialPortApp:
         return None
 
     def _include_in_use_ports(self):
-        return bool(self.show_in_use_var.get())
+        var = getattr(self, "show_in_use_var", None)
+        if var is None:
+            return False
+        try:
+            return bool(var.get())
+        except (AttributeError, TypeError, tk.TclError):
+            return False
+
+    def _visible_automated_rows(self):
+        """Rows actually shown in the Automated table (filter + extra)."""
+        if not hasattr(self, "port_data"):
+            return None
+        port = None
+        if getattr(self, "settings_port_var", None) is not None:
+            try:
+                port = self._selected_port()
+            except (AttributeError, TypeError, tk.TclError):
+                port = None
+        return visible_tree_rows(
+            self.port_data or (),
+            self._include_in_use_ports(),
+            extra=(port, getattr(self, "_held_port", None)),
+        )
+
+    def _automated_table_is_empty(self):
+        rows = self._visible_automated_rows()
+        if rows is None:
+            return False
+        return automated_table_is_empty(rows)
 
     def _refresh_in_use_button_label(self):
         """Header In Use count comes from the full port list, not visible rows."""
@@ -1618,11 +1651,14 @@ class SerialPortApp:
                 record[key] = fields[key]
         if port:
             self._port_bottom_status_by_port[port] = record
-        self._set_message_lines(
-            port_text=bottom_port_status_text(port, **record) if port else ""
-        )
+        self._show_bottom_port_status(port)
 
     def _show_bottom_port_status(self, port=None):
+        if self._automated_table_is_empty():
+            self._set_message_lines(
+                port_text=bottom_port_status_for_visible_rows((), port)
+            )
+            return
         if port is None:
             port = self._selected_port()
         if not port:
@@ -1694,16 +1730,12 @@ class SerialPortApp:
     def _sync_port_selection_ui(self):
         port = self._selected_port()
         row = self._port_row(port) if port else None
-        visible = dropdown_ports(
-            [(entry[0], entry[1]) for entry in self.port_data],
-            self._include_in_use_ports(),
-            extra=(port, self._held_port),
-        )
+        has_ports = not self._automated_table_is_empty()
         state = picker_control_state(
-            has_ports=bool(visible or port),
-            selected_port=port,
+            has_ports=has_ports,
+            selected_port=port if has_ports else None,
             port_status=row[0] if row else None,
-            held=bool(port and self._held_port == port),
+            held=bool(has_ports and port and getattr(self, "_held_port", None) == port),
         )
         self._show_bottom_port_status(port)
         self._set_combo_enabled(
@@ -2336,7 +2368,7 @@ class SerialPortApp:
         parent.columnconfigure(4, weight=0)
         parent.columnconfigure(5, weight=0)
 
-        self.port_status_var = tk.StringVar(value="")
+        self.port_status_var = tk.StringVar(value=PORT_STATUS_NO_PORTS)
         self.device_status_var = tk.StringVar(value=DEVICE_STATUS_UNIDENTIFIED)
         self.port_message_var = self.port_status_var
         self.device_message_var = self.device_status_var
@@ -2539,34 +2571,41 @@ class SerialPortApp:
         current = (self.settings_port_var.get() or "").strip()
         if current in ("", "* All *", NO_PORTS_LABEL):
             current = None
+        visible_rows = visible_tree_rows(
+            self.port_data,
+            self._include_in_use_ports(),
+            extra=(current, self._held_port),
+        )
         ports = dropdown_ports(
             [(entry[0], entry[1]) for entry in self.port_data],
             self._include_in_use_ports(),
             extra=(current, self._held_port),
         )
-        if not ports:
-            self.settings_port_combo["values"] = [NO_PORTS_LABEL]
-            if self.settings_port_var.get() != NO_PORTS_LABEL:
-                self.settings_port_var.set(NO_PORTS_LABEL)
+        values = port_combo_values(visible_rows, ports)
+        combo = getattr(self, "settings_port_combo", None)
+        if combo is not None:
+            combo["values"] = list(values)
+        if not values:
+            display = port_combo_display(values, current)
+            if self.settings_port_var.get() != display:
+                self.settings_port_var.set(display)
             else:
                 self._sync_port_selection_ui()
-            if not self.port_data:
-                self._show_bottom_port_status(None)
-                self._refresh_identified_device_message()
+            self._show_bottom_port_status(None)
+            self._refresh_identified_device_message()
             return
-        self.settings_port_combo["values"] = ports
-        if current in ports:
+        if current in values:
             self._sync_port_selection_ui()
             return
         available = next(
             (
                 entry[1]
                 for entry in self.port_data
-                if entry[0] in ("Available", "Identified", "Open") and entry[1] in ports
+                if entry[0] in ("Available", "Identified", "Open") and entry[1] in values
             ),
             None,
         )
-        self.settings_port_var.set(available or ports[0])
+        self.settings_port_var.set(port_combo_display(values, available))
 
     def _log(self, msg, *, end="\n"):
         """Blank line, then the message."""
