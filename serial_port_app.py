@@ -2391,7 +2391,7 @@ class SerialPortApp:
             widget.grid(row=0, column=column, sticky="nsw", padx=padx)
             return widget
 
-        self._port_status_caption = status_label(0, "Port Status:", (0, UI_GAP))
+        self._port_status_caption = status_label(0, "Port:", (0, UI_GAP))
         port_wrap, self.port_status_entry = self._outlined_status_value(
             parent, self.port_status_var
         )
@@ -2402,7 +2402,7 @@ class SerialPortApp:
             self.port_status_entry, port_status_size_samples()
         )
 
-        self._device_status_caption = status_label(2, "Device Status:", (0, UI_GAP))
+        self._device_status_caption = status_label(2, "Device:", (0, UI_GAP))
         device_wrap, self.device_status_entry = self._outlined_status_value(
             parent, self.device_status_var
         )
