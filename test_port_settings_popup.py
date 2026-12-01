@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent
 _PROBE = textwrap.dedent(
     r"""
     import sys
+    import time
     import tkinter as tk
     from serial_port_app import SerialPortApp, _windows_popup_owner
 
@@ -84,6 +85,14 @@ _PROBE = textwrap.dedent(
         root.destroy()
         sys.stderr.write("\n".join(failures) + "\n")
         raise SystemExit(1)
+    for _ in range(25):
+        if int(win.winfo_viewable() or 0) and win.winfo_width() > 1:
+            break
+        win.update()
+        root.update()
+        time.sleep(0.02)
+    win.update_idletasks()
+    root.update()
     if not bool(win.overrideredirect()):
         failures.append(f"overrideredirect {win.overrideredirect()!r} is not set")
     if str(win.wm_transient()) != str(root):
@@ -196,6 +205,13 @@ def _tk_available():
 
 
 class PortSettingsPopupTests(unittest.TestCase):
+    def test_popup_screen_origin_centers_over_master(self):
+        from serial_port_app import popup_screen_origin
+
+        self.assertEqual(popup_screen_origin(40, 40, 900, 640, 200, 120), (390, 300))
+        self.assertEqual(popup_screen_origin(0, 0, 100, 100, 1, 1), (50, 50))
+        self.assertEqual(popup_screen_origin(10, 20, 80, 60, 200, 200), (10, 20))
+
     def test_windows_owner_helper_is_noop_off_windows(self):
         from serial_port_app import _windows_popup_owner
 

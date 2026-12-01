@@ -321,11 +321,49 @@ def _windows_popup_owner(win, master):
         return
 
 
-def _present_borderless_popup(win):
+def popup_screen_origin(master_x, master_y, master_w, master_h, win_w, win_h):
+    """Top-left screen origin that centers win over master."""
+    width = win_w if win_w > 1 else 0
+    height = win_h if win_h > 1 else 0
+    return (
+        int(master_x) + max(0, (int(master_w) - int(width)) // 2),
+        int(master_y) + max(0, (int(master_h) - int(height)) // 2),
+    )
+
+
+def _center_over_master(win, master):
+    """Place a popup over master. Prefer mapped size; fall back to reqwidth."""
+    if win is None or master is None:
+        return
+    try:
+        if not win.winfo_exists() or not master.winfo_exists():
+            return
+        win.update_idletasks()
+        width = win.winfo_width()
+        height = win.winfo_height()
+        if width <= 1:
+            width = win.winfo_reqwidth()
+        if height <= 1:
+            height = win.winfo_reqheight()
+        px, py = popup_screen_origin(
+            master.winfo_rootx(),
+            master.winfo_rooty(),
+            master.winfo_width(),
+            master.winfo_height(),
+            width,
+            height,
+        )
+        win.geometry(f"+{px}+{py}")
+    except tk.TclError:
+        return
+
+
+def _present_borderless_popup(win, master=None):
     """Map a withdrawn borderless popup, keep it above, and give it focus.
 
-    Overrideredirect windows on Windows often ignore the first focus call
-    until they are mapped, so focus is forced again on idle after ``<Map>``.
+    Overrideredirect windows on Windows often ignore geometry and the first
+    focus call until they are mapped, so position and focus are applied again
+    after ``<Map>``.
     """
     win.deiconify()
     win.lift()
@@ -333,14 +371,18 @@ def _present_borderless_popup(win):
         win.attributes("-topmost", True)
     except tk.TclError:
         pass
+    if master is not None:
+        _center_over_master(win, master)
 
-    def _focus():
+    def _after_map():
         if not win.winfo_exists():
             return
         try:
             if not int(win.winfo_viewable() or 0):
-                win.after(20, _focus)
+                win.after(20, _after_map)
                 return
+            if master is not None:
+                _center_over_master(win, master)
             win.lift()
             try:
                 win.grab_set()
@@ -355,9 +397,9 @@ def _present_borderless_popup(win):
         win.grab_set()
     except tk.TclError:
         pass
-    _focus()
-    win.after_idle(_focus)
-    win.bind("<Map>", lambda _event: win.after_idle(_focus), add="+")
+    _after_map()
+    win.after_idle(_after_map)
+    win.bind("<Map>", lambda _event: win.after_idle(_after_map), add="+")
 
 
 def _bind_popup_keys(win, on_return, on_escape):
@@ -2582,14 +2624,8 @@ class SerialPortApp:
         _bind_popup_keys(win, on_select, close_dialog)
 
         win.update_idletasks()
-        px = self.root.winfo_rootx() + max(
-            0, (self.root.winfo_width() - win.winfo_width()) // 2
-        )
-        py = self.root.winfo_rooty() + max(
-            0, (self.root.winfo_height() - win.winfo_height()) // 2
-        )
-        win.geometry(f"+{px}+{py}")
-        _present_borderless_popup(win)
+        _center_over_master(win, self.root)
+        _present_borderless_popup(win, self.root)
         try:
             keep_above_id["id"] = self.root.bind("<FocusIn>", _keep_above, add="+")
         except tk.TclError:
