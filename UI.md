@@ -1,6 +1,6 @@
 # Serial Port Application UI
 
-Version: 3.20 — Settings full words, spaced COM names, Unknown Port fallback (Nov 30, 2026).
+Version: 3.21 — Automated list minimum 2 rows, scrollbar always visible (Dec 1, 2026).
 
 ## Colors
 - Window / panels: `#FFFFFF` (white)
@@ -38,7 +38,8 @@ Version: 3.20 — Settings full words, spaced COM names, Unknown Port fallback (
 - Column titles and cells are left-anchored
 - Fixed column widths: Status 80, Port # 72 (fits displayed `COM 99` plus 2px cell padding), ID/Baud 110; Serial Driver / Connected Device fills the rest. The Port *dropdown* stays sized from `/tmp/serialdemo/ttyUSB0` (with a space before trailing digits when that pattern exists)
 - Flat 1px `#A0A0A0` border around the list (same as the white boxes), one line
-- Default **6** rows, 2px cell padding, 24px row height. Extra or lost *window height* changes only this table (more or fewer visible rows). Minimum is **1** row. No maximum.
+- Vertical scrollbar is always shown, including with 0, 1, or 2 ports. Entries are not capped; more than the visible rows scroll
+- Default opening size still shows **6** rows, 2px cell padding, 24px row height. Minimum window height shows exactly **2** rows. Extra window height goes only to this list (more visible rows; a partial bottom row is fine). No maximum
 - Port names **display** with a space between letters and digits (`COM 4`, `COM 10`). Opening the port, In Use checks, matching, and Select/Exit JSON keep the real OS name (`COM4`). Linux names like `/dev/ttyUSB0` get the same letter-digit space (`/dev/ttyUSB 0`) when letters sit against digits; names with no such pair stay as-is. Sorted naturally on the real names (`COM2` before `COM10`)
 - IDs show as hex VID:PID, e.g. `0x10C4:0xEA60`
 - Single-click a row to select that port (row turns yellow; Port box follows)
@@ -119,6 +120,6 @@ When the list is empty, Open and Select are grayed out with the same `_set_butto
 - Enter = Select, Escape = Exit
 
 ## Window
-- Default size fits the content at 6 Automated rows: 3px orange frame, then 8px padding on every edge (including the bottom). No extra empty band below Port Status / Select / Exit
-- Minimum *width* still fits that content (Device Status labels, Port dropdown, Open/Identify). Minimum *height* is the same layout with the Automated table showing exactly **one** row. No maximum height. Title strip, Manually boxes, and the bottom bar keep their height; only the table row has grid weight.
+- Default size fits the content at 6 Automated rows: 3px orange frame, then 8px padding on every edge (including the bottom). No extra empty band below Port Status / Select / Exit. Raising the list minimum does not shrink this opening height
+- Minimum *width* still fits that content (Device Status labels, Port dropdown, Open/Identify). Minimum *height* is the same layout with the Automated table showing exactly **two** rows and the vertical scrollbar still visible. No maximum height. Title strip, Manually boxes, and the bottom bar keep their height; only the table row has grid weight, so every extra pixel of a taller window goes to the list
 - Title-bar icon is a drawn DE-9 (DB9) connector face (Iris orange, 5+4 pins), not the default Tk feather. Files in `assets/` (`serial_icon_16/24/32/48/256.png`, `serial_icon.png`, multi-size `serial_icon.ico` with BMP 16/24/32/48 plus PNG 256). Path is relative to the script, or `sys._MEIPASS` when frozen. Linux uses `iconphoto`. Windows uses `root.iconbitmap(default=…)` plus `SetCurrentProcessExplicitAppUserModelID` so the title bar and taskbar show the DE-9. The Settings pop-up and device editor get the same icon. A failed load is logged and PNG `iconphoto` is the fallback.

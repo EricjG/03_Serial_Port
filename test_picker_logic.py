@@ -870,7 +870,7 @@ class LayoutTokenTests(unittest.TestCase):
         self.assertEqual(UI_ORANGE_BORDER, 3)
         self.assertEqual(UI_OUTLINE, "#A0A0A0")
         self.assertEqual(UI_TREE_ROWS, 6)
-        self.assertEqual(UI_TREE_MIN_ROWS, 1)
+        self.assertEqual(UI_TREE_MIN_ROWS, 2)
         self.assertEqual(UI_TREE_CELL_PAD, 2)
         self.assertEqual(
             UI_TREE_COL_WIDTHS,

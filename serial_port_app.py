@@ -163,7 +163,7 @@ UI_TITLE_H = 28
 UI_ORANGE_BORDER = 3
 UI_OUTLINE = "#A0A0A0"
 UI_TREE_ROWS = 6
-UI_TREE_MIN_ROWS = 1
+UI_TREE_MIN_ROWS = 2
 UI_TREE_CELL_PAD = 2
 UI_TREE_PORT_SAMPLE = "COM 99"
 # Port # sized for displayed `COM 99` plus the 2px cell padding. Saved
@@ -713,7 +713,8 @@ class SerialPortApp:
         tree_host.configure(height=UI_CONTROL_H * UI_TREE_MIN_ROWS)
         # Host spans the old scrollbar column. Keep the scrollbar inside this
         # propagate-false box so Windows' ~50px scrollbar reqheight cannot
-        # force a second table row at the window minimum.
+        # force another table row at the window minimum. The bar stays packed
+        # for 0, 1, and 2 ports; do not hide it when every entry fits.
         tree_host.grid(row=2, column=0, columnspan=2, sticky="nsew")
         tree_host.pack_propagate(False)
         self.tree = ttk.Treeview(
@@ -732,11 +733,11 @@ class SerialPortApp:
                 stretch=stretch,
             )
         scroll = ttk.Scrollbar(tree_host, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
+        self._tree_scrollbar = scroll
+        self.tree.configure(yscrollcommand=self._tree_yscroll)
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self._tree_host = tree_host
-        self._tree_scrollbar = scroll
 
         self._tree_body_font = self._control_font
         self._tree_header_font = self._label_font
@@ -790,8 +791,20 @@ class SerialPortApp:
                 pass
         return UI_CONTROL_H
 
+    def _tree_yscroll(self, first, last):
+        """Drive the list scrollbar and keep it on screen for every port count."""
+        scroll = getattr(self, "_tree_scrollbar", None)
+        if scroll is None:
+            return
+        try:
+            scroll.set(first, last)
+            if not scroll.winfo_ismapped():
+                scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        except tk.TclError:
+            return
+
     def _fit_tree_host(self):
-        """Keep the list viewport at least one data row. Extra height fills here."""
+        """Keep the list viewport at least UI_TREE_MIN_ROWS. Extra height fills here."""
         host = getattr(self, "_tree_host", None)
         if host is None:
             return
@@ -804,6 +817,7 @@ class SerialPortApp:
             if box is not None:
                 box.rowconfigure(2, minsize=min_h, weight=1)
             self._sync_tree_visible_rows()
+            self._tree_yscroll(*self.tree.yview())
         except tk.TclError:
             pass
 
@@ -836,11 +850,11 @@ class SerialPortApp:
             return 2
 
     def _one_row_table_height(self):
-        """Viewport height for exactly one Automated table row, plus the outline."""
+        """Viewport height for UI_TREE_MIN_ROWS Automated rows, plus the outline."""
         return self._tree_row_height() * UI_TREE_MIN_ROWS + self._tree_host_outline_px()
 
     def _window_min_height(self):
-        """Full window height when the Automated table shows exactly one row."""
+        """Full window height when the Automated table shows UI_TREE_MIN_ROWS."""
         root = getattr(self, "root", None)
         host = getattr(self, "_tree_host", None)
         if root is None:
@@ -867,7 +881,7 @@ class SerialPortApp:
         return self._window_min_height() + extra_rows * row_h
 
     def _apply_window_size_policy(self):
-        """Default 6 table rows; min 1 row; no max; extra height goes to the table."""
+        """Default 6 table rows; minimum 2; no max; extra height goes to the table."""
         root = getattr(self, "root", None)
         if root is None:
             return
