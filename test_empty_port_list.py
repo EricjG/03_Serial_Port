@@ -30,7 +30,7 @@ _PROBE = textwrap.dedent(
         if raw is None:
             return []
         if isinstance(raw, str):
-            return [part for part in raw.split(" ") if part] if raw else []
+            return list(root.tk.splitlist(raw)) if raw else []
         return [str(item) for item in raw if str(item)]
 
     def is_disabled(button):
@@ -61,16 +61,24 @@ _PROBE = textwrap.dedent(
         )
 
     set_ports(row("Available", "COM4"), row("In Use", "COM5"))
-    if combo_values() != ["COM4"]:
-        failures.append(f"available dropdown {combo_values()!r} != ['COM4']")
-    if app.settings_port_var.get() != "COM4":
-        failures.append(f"Port value {app.settings_port_var.get()!r} != 'COM4'")
+    if combo_values() != ["COM 4"]:
+        failures.append(f"available dropdown {combo_values()!r} != ['COM 4']")
+    if app.settings_port_var.get() != "COM 4":
+        failures.append(f"Port value {app.settings_port_var.get()!r} != 'COM 4'")
     if is_disabled(app.open_port_button):
         failures.append("Open stayed disabled after ports appeared")
     if is_disabled(app.select_button):
         failures.append("Select stayed disabled after ports appeared")
-    if app.port_status_var.get() != "COM4":
-        failures.append(f"Port Status {app.port_status_var.get()!r} != 'COM4'")
+    if app.port_status_var.get() != "COM 4":
+        failures.append(f"Port Status {app.port_status_var.get()!r} != 'COM 4'")
+    if not app.tree.exists("COM4"):
+        failures.append("tree iid lost the real OS name COM4")
+    else:
+        port_cell = str(app.tree.item("COM4")["values"][1])
+        if port_cell != "COM 4":
+            failures.append(f"tree Port # {port_cell!r} != 'COM 4'")
+    if app._selected_port() != "COM4":
+        failures.append(f"_selected_port {app._selected_port()!r} != 'COM4'")
 
     app._held_port = "COM4"
     set_ports()
@@ -103,8 +111,8 @@ _PROBE = textwrap.dedent(
 
     app.show_in_use_var.set(True)
     set_ports(row("In Use", "COM5"), row("In Use", "COM7"))
-    if combo_values() != ["COM5", "COM7"]:
-        failures.append(f"filter-on dropdown {combo_values()!r} != ['COM5', 'COM7']")
+    if combo_values() != ["COM 5", "COM 7"]:
+        failures.append(f"filter-on dropdown {combo_values()!r} != ['COM 5', 'COM 7']")
     if is_disabled(app.select_button):
         failures.append("Select stayed disabled after In Use rows reappeared")
     if str(app.open_port_button.cget("text")) != "In Use":

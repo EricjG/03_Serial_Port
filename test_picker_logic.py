@@ -51,8 +51,13 @@ from picker_logic import (
     longest_port_status_text,
     status_value_width_px,
     format_baud_label,
+    format_port_display,
     format_settings_text,
+    format_settings_words,
+    format_flow_words,
     parse_baud,
+    canonical_port_name,
+    FLOW_DISPLAY_XON_XOFF,
     SETTINGS_DIALOG_FIELDS,
     format_vid_pid,
     identified_device_message,
@@ -159,6 +164,28 @@ class SettingsTextTests(unittest.TestCase):
         self.assertEqual(format_flow_summary(FLOW_XOFF_XON), "XON/XOFF")
         self.assertEqual(format_flow_summary("XON/XOFF"), "XON/XOFF")
 
+    def test_settings_field_uses_full_words_and_xon_xoff_display(self):
+        self.assertEqual(
+            format_settings_words("8", "1", "None", "None"),
+            "8 - None - 1 - None",
+        )
+        self.assertEqual(
+            format_settings_words("7", "1", "Even", "RTS/CTS"),
+            "7 - Even - 1 - RTS/CTS",
+        )
+        self.assertEqual(
+            format_settings_words("8", "2", "None", FLOW_XOFF_XON),
+            "8 - None - 2 - xON/xOFF",
+        )
+        self.assertEqual(
+            format_settings_words("8", "1", "Space", "XON/XOFF"),
+            "8 - Space - 1 - xON/xOFF",
+        )
+        self.assertEqual(format_flow_words(FLOW_XOFF_XON), FLOW_DISPLAY_XON_XOFF)
+        self.assertEqual(format_flow_words("XON/XOFF"), "xON/xOFF")
+        self.assertEqual(format_flow_words("None"), "None")
+        self.assertEqual(FLOW_DISPLAY_XON_XOFF, "xON/xOFF")
+
     def test_flow_letters_are_n_r_x(self):
         self.assertEqual(format_flow_letter("None"), "N")
         self.assertEqual(format_flow_letter(None), "N")
@@ -198,12 +225,25 @@ class NaturalPortSortTests(unittest.TestCase):
             ["/dev/ttyUSB2", "/dev/ttyUSB10"],
         )
 
+    def test_display_names_insert_space_before_digits(self):
+        self.assertEqual(format_port_display("COM4"), "COM 4")
+        self.assertEqual(format_port_display("COM10"), "COM 10")
+        self.assertEqual(format_port_display("/dev/ttyUSB0"), "/dev/ttyUSB 0")
+        self.assertEqual(format_port_display("COM 4"), "COM 4")
+        self.assertEqual(format_port_display("no-digits"), "no-digits")
+        self.assertEqual(format_port_display(""), "")
+        self.assertEqual(canonical_port_name("COM 4"), "COM4")
+        self.assertEqual(canonical_port_name("COM4"), "COM4")
+        self.assertEqual(canonical_port_name("/dev/ttyUSB 0"), "/dev/ttyUSB0")
+        self.assertEqual(canonical_port_name("no-digits"), "no-digits")
+        self.assertEqual(canonical_port_name(format_port_display("COM10")), "COM10")
+
 
 class BottomPortStatusTextTests(unittest.TestCase):
     def test_click_shows_just_the_port(self):
-        self.assertEqual(bottom_port_status_text("COM8"), "COM8")
-        self.assertEqual(bottom_port_status_text("COM8", "selected"), "COM8")
-        self.assertEqual(bottom_port_status_text("COM256", "closed"), "COM256")
+        self.assertEqual(bottom_port_status_text("COM8"), "COM 8")
+        self.assertEqual(bottom_port_status_text("COM8", "selected"), "COM 8")
+        self.assertEqual(bottom_port_status_text("COM256", "closed"), "COM 256")
         self.assertEqual(bottom_port_status_text(None), "")
         self.assertEqual(bottom_port_status_text("No Ports Available"), "")
 
@@ -212,43 +252,43 @@ class BottomPortStatusTextTests(unittest.TestCase):
             bottom_port_status_text(
                 "COM8", "identified", baud=115200, data_bits=8, parity="N", stop_bits=1
             ),
-            "COM8   115,200   8 - N - 1 - N",
+            "COM 8   115,200   8 - N - 1 - N",
         )
         self.assertEqual(
             bottom_port_status_text(
                 "COM8", "opened", baud=460800, data_bits=8, parity="N", stop_bits=1
             ),
-            "COM8   460,800   8 - N - 1 - N",
+            "COM 8   460,800   8 - N - 1 - N",
         )
         self.assertEqual(
             bottom_port_status_text(
                 "COM8", "opened", baud=300, data_bits=8, parity="E", stop_bits=1
             ),
-            "COM8   300   8 - E - 1 - N",
+            "COM 8   300   8 - E - 1 - N",
         )
         self.assertEqual(
             bottom_port_status_text(
                 "COM8", "identified", baud=1200, data_bits=8, parity="None", stop_bits=1
             ),
-            "COM8   1,200   8 - N - 1 - N",
+            "COM 8   1,200   8 - N - 1 - N",
         )
         self.assertEqual(
             bottom_port_status_text(
                 "COM8", "opened", baud=9600, data_bits=8, parity="N", stop_bits=1
             ),
-            "COM8   9,600   8 - N - 1 - N",
+            "COM 8   9,600   8 - N - 1 - N",
         )
         self.assertEqual(
             bottom_port_status_text(
                 "COM8", "opened", baud=19200, data_bits=8, parity="N", stop_bits=1
             ),
-            "COM8   19,200   8 - N - 1 - N",
+            "COM 8   19,200   8 - N - 1 - N",
         )
         self.assertEqual(
             bottom_port_status_text(
                 "COM8", "opened", baud=921600, data_bits=8, parity="N", stop_bits=1
             ),
-            "COM8   921,600   8 - N - 1 - N",
+            "COM 8   921,600   8 - N - 1 - N",
         )
         self.assertEqual(
             bottom_port_status_text(
@@ -260,7 +300,7 @@ class BottomPortStatusTextTests(unittest.TestCase):
                 stop_bits=1,
                 flow_control="RTS/CTS",
             ),
-            "COM8   1,000,000   8 - N - 1 - R",
+            "COM 8   1,000,000   8 - N - 1 - R",
         )
         self.assertEqual(
             bottom_port_status_text(
@@ -272,17 +312,17 @@ class BottomPortStatusTextTests(unittest.TestCase):
                 stop_bits=1,
                 flow_control=FLOW_XOFF_XON,
             ),
-            "COM8   115,200   8 - N - 1 - X",
+            "COM 8   115,200   8 - N - 1 - X",
         )
 
     def test_open_failure_label(self):
         self.assertEqual(
             bottom_port_status_text("COM8", "failed"),
-            "COM8 - Failed to open",
+            "COM 8 - Failed to open",
         )
         self.assertEqual(
             bottom_port_status_text("COM256", "Failed"),
-            "COM256 - Failed to open",
+            "COM 256 - Failed to open",
         )
 
     def test_fields_helpers_feed_the_same_formatter(self):
@@ -291,7 +331,7 @@ class BottomPortStatusTextTests(unittest.TestCase):
         )
         self.assertEqual(
             bottom_port_status_text("COM8", "opened", **opened),
-            "COM8   115,200   8 - N - 1 - N",
+            "COM 8   115,200   8 - N - 1 - N",
         )
         device = {
             "serial_parameters": {
@@ -303,7 +343,7 @@ class BottomPortStatusTextTests(unittest.TestCase):
         identified = bottom_port_status_fields_from_device(device, baud=460800)
         self.assertEqual(
             bottom_port_status_text("COM8", "identified", **identified),
-            "COM8   460,800   8 - N - 1 - N",
+            "COM 8   460,800   8 - N - 1 - N",
         )
 
 
@@ -677,6 +717,41 @@ class SlideOptionListTests(unittest.TestCase):
             settings_choices_for_picker(device=None, uart_ic=chip),
             expected,
         )
+        unknown = {
+            "manufacturer": "Unknown",
+            "model": "Port",
+            "vid": "0x0000",
+            "pid": "0x0000",
+            "serial_parameters": {
+                "data_bits": [8, 7, 6, 5],
+                "stop_bits": [1, 2],
+                "parity": ["None", "Odd", "Even", "Mark", "Space"],
+                "flow_control": ["None", "RTS/CTS", "XON/XOFF"],
+            },
+        }
+        self.assertEqual(
+            settings_choices_for_picker(device=None, uart_ic=unknown),
+            expected,
+        )
+        custom_unknown = {
+            "vid": "0x0000",
+            "pid": "0x0000",
+            "serial_parameters": {
+                "data_bits": [8],
+                "stop_bits": [1],
+                "parity": ["None"],
+                "flow_control": ["None", "XON/XOFF"],
+            },
+        }
+        self.assertEqual(
+            settings_choices_for_picker(device=None, uart_ic=custom_unknown),
+            {
+                "data_bits": ("8",),
+                "stop_bits": ("1",),
+                "parity": ("None",),
+                "flow_control": ("None", "xOff/xOn"),
+            },
+        )
 
     def test_identified_device_settings_lists_win_on_unknown_port(self):
         device = {
@@ -728,10 +803,10 @@ class SlideOptionListTests(unittest.TestCase):
 
     def test_longest_settings_fits_xon_xoff(self):
         longest = longest_settings_text()
-        self.assertEqual(longest, "8 - N - 1 - N")
-        self.assertEqual(len(longest), len("8 - S - 2 - X"))
-        self.assertEqual(len(longest), len("8 - N - 1 - R"))
-        self.assertEqual(len(longest), len("7 - E - 1 - N"))
+        self.assertEqual(longest, "8 - Space - 1 - xON/xOFF")
+        self.assertEqual(len(longest), len("8 - Space - 2 - xON/xOFF"))
+        self.assertGreater(len(longest), len("8 - None - 1 - None"))
+        self.assertIn("xON/xOFF", longest)
 
     def test_device_dropdown_uses_slide_format(self):
         mb607 = {
@@ -799,7 +874,7 @@ class LayoutTokenTests(unittest.TestCase):
         self.assertEqual(UI_TREE_CELL_PAD, 2)
         self.assertEqual(
             UI_TREE_COL_WIDTHS,
-            {"Status": 80, "Port #": 64, "ID/Baud": 110},
+            {"Status": 80, "Port #": 72, "ID/Baud": 110},
         )
         self.assertLess(UI_TREE_COL_WIDTHS["Port #"], 170)
         self.assertEqual(LONGEST_PORT_SAMPLE, "/tmp/serialdemo/ttyUSB0")
@@ -807,7 +882,7 @@ class LayoutTokenTests(unittest.TestCase):
         self.assertEqual(BAUD_COMBO_WIDTH_SCALE, 1.5)
         self.assertEqual(ICON_PNG_SIZES, (16, 24, 32, 48, 256))
         self.assertEqual(int(round(80 * BAUD_COMBO_WIDTH_SCALE)), 120)
-        self.assertEqual(UI_TREE_PORT_SAMPLE, "COM99")
+        self.assertEqual(UI_TREE_PORT_SAMPLE, "COM 99")
         self.assertEqual(PICKER_COMBOBOX_STYLE["borderwidth"], 0)
         self.assertEqual(PICKER_COMBOBOX_STYLE["relief"], "flat")
         self.assertEqual(PICKER_COMBOBOX_STYLE["background"], "#FFFFFF")
@@ -863,12 +938,12 @@ class IdentifyFailureOrdinalTests(unittest.TestCase):
             longest_port_status_text(),
             max(port_status_size_samples(), key=len),
         )
-        self.assertIn("COM256 - Failed to open", port_status_size_samples())
-        self.assertIn("COM8   115,200   8 - N - 1 - N", port_status_size_samples())
+        self.assertIn("COM 256 - Failed to open", port_status_size_samples())
+        self.assertIn("COM 8   115,200   8 - N - 1 - N", port_status_size_samples())
         self.assertIn("No Ports available", port_status_size_samples())
         self.assertGreaterEqual(
             len(longest_port_status_text()),
-            len("COM256 - Failed to open"),
+            len("COM 256 - Failed to open"),
         )
         for word in (
             "Nothing Identified",
@@ -1161,6 +1236,10 @@ class HandoffPayloadTests(unittest.TestCase):
             },
         )
         self.assertEqual(
+            select_handoff_payload(port=canonical_port_name("COM 3"))["port"],
+            "COM3",
+        )
+        self.assertEqual(
             set(payload["device"]),
             {"manufacturer", "model", "short_description"},
         )
@@ -1284,11 +1363,11 @@ class EmptyAutomatedListTests(unittest.TestCase):
                 parity="N",
                 stop_bits=1,
             ),
-            "COM8   115,200   8 - N - 1 - N",
+            "COM 8   115,200   8 - N - 1 - N",
         )
         self.assertEqual(
             bottom_port_status_for_visible_rows(rows, "COM8", "failed"),
-            "COM8 - Failed to open",
+            "COM 8 - Failed to open",
         )
         self.assertEqual(bottom_port_status_text(None), "")
         self.assertEqual(bottom_port_status_text("No Ports Available"), "")

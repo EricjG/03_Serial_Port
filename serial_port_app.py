@@ -74,9 +74,11 @@ from picker_logic import (
     in_use_button_text,
     exit_handoff_payload,
     format_baud_label,
+    format_port_display,
     format_serial_frame,
-    format_settings_text,
+    format_settings_words,
     parse_baud,
+    canonical_port_name,
     SETTINGS_DIALOG_FIELDS,
     format_vid_pid,
     format_port_scan_header,
@@ -163,13 +165,13 @@ UI_OUTLINE = "#A0A0A0"
 UI_TREE_ROWS = 6
 UI_TREE_MIN_ROWS = 1
 UI_TREE_CELL_PAD = 2
-UI_TREE_PORT_SAMPLE = "COM99"
-# Port # sized for COM99 plus the 2px cell padding. Saved width goes to
-# Serial Driver / Connected Device (stretch). The Port dropdown still uses
-# LONGEST_PORT_SAMPLE.
+UI_TREE_PORT_SAMPLE = "COM 99"
+# Port # sized for displayed `COM 99` plus the 2px cell padding. Saved
+# width goes to Serial Driver / Connected Device (stretch). The Port
+# dropdown still uses LONGEST_PORT_SAMPLE (with the display space).
 UI_TREE_COL_WIDTHS = {
     "Status": 80,
-    "Port #": 64,
+    "Port #": 72,
     "ID/Baud": 110,
 }
 APP_DIR = app_dir()
@@ -755,7 +757,7 @@ class SerialPortApp:
         return font.measure(str(text))
 
     def _apply_tree_column_widths(self):
-        """Fixed Iris widths: Status 80, Port # for COM99, ID/Baud 110; driver fills the rest."""
+        """Fixed Iris widths: Status 80, Port # for COM 99, ID/Baud 110; driver fills the rest."""
         if not getattr(self, "tree", None):
             return
         try:
@@ -1059,7 +1061,9 @@ class SerialPortApp:
         port_col = tk.Frame(box1, bg=white)
         port_col.grid(row=0, column=0, sticky="nsew")
         self._field_label(port_col, "Port", white).pack(anchor="w")
-        port_width = self._chars_for_text(LONGEST_PORT_SAMPLE, extra_px=18)
+        port_width = self._chars_for_text(
+            format_port_display(LONGEST_PORT_SAMPLE), extra_px=18
+        )
         port_wrap, self.settings_port_combo = self._outlined_combo(
             port_col,
             self.settings_port_var,
@@ -1147,7 +1151,7 @@ class SerialPortApp:
 
     @staticmethod
     def _format_settings_text(data, stop, parity, flow):
-        return format_settings_text(data, stop, parity, flow)
+        return format_settings_words(data, stop, parity, flow)
 
     def _format_settings_summary(self):
         return self._format_settings_text(
@@ -1169,7 +1173,7 @@ class SerialPortApp:
         return max(4, (need + avg - 1) // avg)
 
     def _settings_field_chars(self):
-        """Char width for `8 - N - 1 - N`. Spaces measure thin, so also use len()."""
+        """Char width for `8 - Space - 1 - xON/xOFF`. Spaces measure thin, so also use len()."""
         longest = longest_settings_text()
         return max(len(longest), self._chars_for_text(longest, extra_px=8))
 
@@ -1521,7 +1525,7 @@ class SerialPortApp:
             field.configure(text=text)
 
     def _selected_port(self):
-        port = (self.settings_port_var.get() or "").strip()
+        port = canonical_port_name(self.settings_port_var.get())
         if port in ("", "* All *", NO_PORTS_LABEL):
             return None
         return port
@@ -1616,8 +1620,9 @@ class SerialPortApp:
         if not selection:
             return
         port = selection[0]
-        if self.settings_port_var.get() != port:
-            self.settings_port_var.set(port)
+        display = format_port_display(port)
+        if self.settings_port_var.get() != display:
+            self.settings_port_var.set(display)
         else:
             self._show_bottom_port_status(port)
 
@@ -2506,7 +2511,7 @@ class SerialPortApp:
             DEVICES_JSON
         )
         self.serial_ports, self._serial_ports_error = load_serial_ports_file(
-            SERIAL_PORTS_JSON
+            SERIAL_PORTS_JSON, create_if_missing=True
         )
         self.devices_info, self._devices_info_error = load_devices_info_file(
             DEVICES_INFO_JSON
@@ -2568,7 +2573,7 @@ class SerialPortApp:
         self._device_scan_after_port = False
 
     def _refresh_settings_port_list(self):
-        current = (self.settings_port_var.get() or "").strip()
+        current = canonical_port_name(self.settings_port_var.get())
         if current in ("", "* All *", NO_PORTS_LABEL):
             current = None
         visible_rows = visible_tree_rows(
@@ -2582,11 +2587,12 @@ class SerialPortApp:
             extra=(current, self._held_port),
         )
         values = port_combo_values(visible_rows, ports)
+        display_values = [format_port_display(port) for port in values]
         combo = getattr(self, "settings_port_combo", None)
         if combo is not None:
-            combo["values"] = list(values)
+            combo["values"] = list(display_values)
         if not values:
-            display = port_combo_display(values, current)
+            display = format_port_display(port_combo_display(values, current))
             if self.settings_port_var.get() != display:
                 self.settings_port_var.set(display)
             else:
@@ -2595,7 +2601,11 @@ class SerialPortApp:
             self._refresh_identified_device_message()
             return
         if current in values:
-            self._sync_port_selection_ui()
+            display = format_port_display(current)
+            if self.settings_port_var.get() != display:
+                self.settings_port_var.set(display)
+            else:
+                self._sync_port_selection_ui()
             return
         available = next(
             (
@@ -2605,7 +2615,9 @@ class SerialPortApp:
             ),
             None,
         )
-        self.settings_port_var.set(port_combo_display(values, available))
+        self.settings_port_var.set(
+            format_port_display(port_combo_display(values, available))
+        )
 
     def _log(self, msg, *, end="\n"):
         """Blank line, then the message."""
@@ -2776,7 +2788,7 @@ class SerialPortApp:
                 "",
                 tk.END,
                 iid=port,
-                values=(status, port, id_baud, connected),
+                values=(status, format_port_display(port), id_baud, connected),
                 tags=tags,
             )
         self._fit_fixed_tree_columns()
@@ -2976,7 +2988,9 @@ class SerialPortApp:
         self._log(DEVICE_SCANNING)
         try:
             device_definitions, load_error = load_device_file(DEVICES_JSON)
-            serial_ports, uart_error = load_serial_ports_file(SERIAL_PORTS_JSON)
+            serial_ports, uart_error = load_serial_ports_file(
+                SERIAL_PORTS_JSON, create_if_missing=True
+            )
             devices_info, info_error = load_devices_info_file(DEVICES_INFO_JSON)
 
             comports, by_device = self._comports_by_device()

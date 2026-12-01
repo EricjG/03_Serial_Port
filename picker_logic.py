@@ -15,12 +15,14 @@ STOP_BITS_CHOICES = ("1", "2")
 PARITY_CHOICES = ("None", "Odd", "Even", "Mark", "Space")
 FLOW_XOFF_XON = "xOff/xOn"
 FLOW_CHOICES = ("None", "RTS/CTS", FLOW_XOFF_XON)
+FLOW_DISPLAY_XON_XOFF = "xON/xOFF"
 FLOW_ALIASES = {
     "XON/XOFF": FLOW_XOFF_XON,
     "XOFF/XON": FLOW_XOFF_XON,
     "XOff/xOn": FLOW_XOFF_XON,
     "xon/xoff": FLOW_XOFF_XON,
     "xoff/xon": FLOW_XOFF_XON,
+    FLOW_DISPLAY_XON_XOFF: FLOW_XOFF_XON,
 }
 PARITY_LABELS = {
     "N": "None",
@@ -186,6 +188,16 @@ def format_flow_letter(flow):
     return FLOW_LETTER_NONE
 
 
+def format_flow_words(flow):
+    """Settings-field flow: None, RTS/CTS, xON/xOFF."""
+    letter = format_flow_letter(flow)
+    if letter == FLOW_LETTER_RTS_CTS:
+        return "RTS/CTS"
+    if letter == FLOW_LETTER_XON_XOFF:
+        return FLOW_DISPLAY_XON_XOFF
+    return "None"
+
+
 def join_setting_parts(*parts):
     """Join port-setting tokens with ' - ', skipping blanks."""
     texts = []
@@ -216,9 +228,18 @@ def serial_frame_parts(data_bits=8, parity="N", stop_bits=1):
 
 
 def format_settings_text(data, stop, parity, flow):
-    """Settings line: `8 - N - 1 - N` (data - parity - stop - flow)."""
+    """Port Status settings: `8 - N - 1 - N` (data - parity - stop - flow)."""
     size_text, letter, stop_text = serial_frame_parts(data, parity, stop)
     return join_setting_parts(size_text, letter, stop_text, format_flow_letter(flow))
+
+
+def format_settings_words(data, stop, parity, flow):
+    """Settings field / dialog: `8 - None - 1 - None` (data - parity - stop - flow)."""
+    size_text, _letter, stop_text = serial_frame_parts(data, parity, stop)
+    parity_word = _parity_choice_label(parity) or "None"
+    return join_setting_parts(
+        size_text, parity_word, stop_text, format_flow_words(flow)
+    )
 
 
 MODE_MANUAL = "manual"
@@ -448,37 +469,59 @@ def _choice_labels(value, label_of):
     return labels or None
 
 
+def _uart_ic_is_unknown_port(ic):
+    """True for the serial_ports.json 0x0000:0x0000 Unknown Port entry."""
+    if not isinstance(ic, dict):
+        return False
+    vid = _as_int(ic.get("vid"))
+    if vid != 0:
+        return False
+    pid_raw = ic.get("pid")
+    if pid_raw in (None, ""):
+        return True
+    return _as_int(pid_raw) == 0
+
+
+def _settings_choices_from_params(params):
+    params = params or {}
+    data = _choice_labels(
+        params.get("data_bits", params.get("bytesize")),
+        _data_bits_choice_label,
+    )
+    stop = _choice_labels(
+        params.get("stop_bits", params.get("stopbits")),
+        _stop_bits_choice_label,
+    )
+    parity = _choice_labels(params.get("parity"), _parity_choice_label)
+    flow = _choice_labels(
+        params.get("flow_control", params.get("flow")),
+        _flow_choice_label,
+    )
+    if data or stop or parity or flow:
+        return {
+            "data_bits": tuple(data) if data else DATA_BITS_CHOICES,
+            "stop_bits": tuple(stop) if stop else STOP_BITS_CHOICES,
+            "parity": tuple(parity) if parity else PARITY_CHOICES,
+            "flow_control": tuple(flow) if flow else FLOW_CHOICES,
+        }
+    return None
+
+
 def settings_choices_for_picker(device=None, uart_ic=None):
     """Settings dialog Data/Stop/Parity/Flow lists.
 
-    Unknown port (no serial_ports.json VID:PID match) and no identified device
-    use the UI-slide lists. A device's own serial_parameters win when a
-    device is identified. Chip catalog lists do not replace the slide lists
-    when no device is identified.
+    An identified device's serial_parameters win. An unknown port (no
+    VID:PID match) uses the Unknown Port catalog entry. Matched chips do
+    not replace the slide lists when no device is identified.
     """
-    _ = uart_ic
     if device:
-        params = device.get("serial_parameters") or {}
-        data = _choice_labels(
-            params.get("data_bits", params.get("bytesize")),
-            _data_bits_choice_label,
-        )
-        stop = _choice_labels(
-            params.get("stop_bits", params.get("stopbits")),
-            _stop_bits_choice_label,
-        )
-        parity = _choice_labels(params.get("parity"), _parity_choice_label)
-        flow = _choice_labels(
-            params.get("flow_control", params.get("flow")),
-            _flow_choice_label,
-        )
-        if data or stop or parity or flow:
-            return {
-                "data_bits": tuple(data) if data else DATA_BITS_CHOICES,
-                "stop_bits": tuple(stop) if stop else STOP_BITS_CHOICES,
-                "parity": tuple(parity) if parity else PARITY_CHOICES,
-                "flow_control": tuple(flow) if flow else FLOW_CHOICES,
-            }
+        choices = _settings_choices_from_params(device.get("serial_parameters") or {})
+        if choices:
+            return choices
+    if _uart_ic_is_unknown_port(uart_ic):
+        choices = _settings_choices_from_params((uart_ic or {}).get("serial_parameters"))
+        if choices:
+            return choices
     return dict(STANDARD_SETTINGS_CHOICES)
 
 
@@ -488,12 +531,12 @@ def longest_settings_text(
     parity_choices=PARITY_CHOICES,
     flow_choices=FLOW_CHOICES,
 ):
-    """Longest `8 - N - 1 - N` string from the legal lists."""
+    """Longest `8 - Space - 2 - xON/xOFF` string from the legal lists."""
     longest = ""
     for data, stop, parity, flow in product(
         data_choices, stop_choices, parity_choices, flow_choices
     ):
-        text = format_settings_text(data, stop, parity, flow)
+        text = format_settings_words(data, stop, parity, flow)
         if len(text) > len(longest):
             longest = text
     return longest
@@ -559,6 +602,26 @@ def natural_port_sort_key(name):
         else:
             key.append((0, part.lower()))
     return tuple(key)
+
+
+_PORT_LETTER_DIGIT = re.compile(r"([A-Za-z])(\d)")
+_PORT_LETTER_SPACE_DIGIT = re.compile(r"([A-Za-z]) +(\d)")
+
+
+def format_port_display(name):
+    """Show OS names with a space between letters and digits: COM4 → COM 4."""
+    text = "" if name is None else str(name).strip()
+    if not text:
+        return ""
+    return _PORT_LETTER_DIGIT.sub(r"\1 \2", text)
+
+
+def canonical_port_name(name):
+    """Undo format_port_display: 'COM 4' → 'COM4'. Already-canonical names stay."""
+    text = "" if name is None else str(name).strip()
+    if not text:
+        return ""
+    return _PORT_LETTER_SPACE_DIGIT.sub(r"\1\2", text)
 
 
 def open_button_text(port, kind):
@@ -716,12 +779,13 @@ def bottom_port_status_text(
 ):
     """Bottom Port Status. One helper for click / identify / open / fail.
 
-    Click or select: `COM8`. Identified or opened: `COM8   115,200   8 - N - 1 - N`.
-    Open failed: `COM8 - Failed to open`.
+    Click or select: `COM 8`. Identified or opened: `COM 8   115,200   8 - N - 1 - N`.
+    Open failed: `COM 8 - Failed to open`. Port Status still uses letter settings.
     """
     name = "" if port is None else str(port).strip()
     if not name or name in ("No Ports Available", PORT_STATUS_NO_PORTS):
         return ""
+    name = format_port_display(name)
     kind = normalize_bottom_port_status_kind(kind)
     if kind == PORT_STATUS_KIND_FAILED:
         return join_setting_parts(name, "Failed to open")
@@ -795,16 +859,16 @@ def port_status_size_samples(*extra):
             stop_bits=2,
             flow_control="XON/XOFF",
         ),
-        "COM8",
-        "COM8 - Failed to open",
-        "COM8   115,200   8 - N - 1 - N",
-        "COM8   460,800   8 - N - 1 - N",
-        "COM8   9,600   8 - N - 1 - N",
-        "COM8   300   8 - N - 1 - N",
-        "COM8   1,200   8 - N - 1 - N",
-        "COM8   19,200   8 - N - 1 - N",
-        "COM8   921,600   8 - N - 1 - N",
-        "COM256   1,000,000   8 - S - 2 - X",
+        "COM 8",
+        "COM 8 - Failed to open",
+        "COM 8   115,200   8 - N - 1 - N",
+        "COM 8   460,800   8 - N - 1 - N",
+        "COM 8   9,600   8 - N - 1 - N",
+        "COM 8   300   8 - N - 1 - N",
+        "COM 8   1,200   8 - N - 1 - N",
+        "COM 8   19,200   8 - N - 1 - N",
+        "COM 8   921,600   8 - N - 1 - N",
+        "COM 256   1,000,000   8 - S - 2 - X",
     )
     catalog = []
     for item in extra:

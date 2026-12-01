@@ -24,6 +24,51 @@ STANDARD_BAUD_RATES = (
     921600,
 )
 
+UNKNOWN_UART_VID = "0x0000"
+UNKNOWN_UART_PID = "0x0000"
+UNKNOWN_UART_MANUFACTURER = "Unknown"
+UNKNOWN_UART_MODEL = "Port"
+
+
+def unknown_uart_ic_entry():
+    """Fallback serial_ports.json row for ports with no VID:PID match."""
+    return {
+        "manufacturer": UNKNOWN_UART_MANUFACTURER,
+        "model": UNKNOWN_UART_MODEL,
+        "vid": UNKNOWN_UART_VID,
+        "pid": UNKNOWN_UART_PID,
+        "serial_parameters": {
+            "min_baud": 300,
+            "max_baud": 921600,
+            "baud_rates": list(STANDARD_BAUD_RATES),
+            "data_bits": [8, 7, 6, 5],
+            "stop_bits": [1, 2],
+            "parity": ["None", "Odd", "Even", "Mark", "Space"],
+            "flow_control": ["None", "RTS/CTS", "XON/XOFF"],
+        },
+    }
+
+
+def is_unknown_uart_ic(ic):
+    """True for the 0x0000:0x0000 Unknown Port catalog entry."""
+    if not isinstance(ic, dict):
+        return False
+    vid = parse_usb_id(ic.get("vid"))
+    if vid != 0:
+        return False
+    pid_raw = ic.get("pid")
+    if pid_raw in (None, ""):
+        return True
+    return parse_usb_id(pid_raw) == 0
+
+
+def unknown_uart_ic(ics):
+    """The Unknown Port catalog entry, or None if the file has no fallback row."""
+    for ic in ics or []:
+        if is_unknown_uart_ic(ic):
+            return ic
+    return None
+
 PARITY_TO_CODE = {
     "N": "N",
     "NONE": "N",
@@ -176,9 +221,10 @@ def baud_rates_for_picker(device=None, uart_ic=None):
     If the selected port matches a serial_ports.json chip (VID/PID), use that
     chip's serial_parameters.baud_rates. If baud_rates is missing/empty, use
     STANDARD_BAUD_RATES filtered to the chip's min_baud..max_baud (inclusive).
-    An unknown port (no VID/PID match) stays on the UI-slide standard list
-    (no 600). A selected device does not shrink this list; it only preselects
-    its first baud when that rate is already in the list.
+    An unknown port (no VID/PID match) uses the Unknown Port catalog entry
+    when match_uart_ic falls back to it; otherwise the UI-slide standard
+    list (no 600). A selected device does not shrink this list; it only
+    preselects its first baud when that rate is already in the list.
     """
     _ = device
     if uart_ic:
@@ -981,11 +1027,29 @@ def migrate_serial_ports_payload(data):
     return {"serial_ports": ics}, None
 
 
-def load_serial_ports_file(path):
-    """Read serial_ports.json. Never raises. Returns (payload, error_or_None)."""
+def load_serial_ports_file(path, create_if_missing=False):
+    """Read serial_ports.json. Never raises. Returns (payload, error_or_None).
+
+    If create_if_missing and the file is absent, write a file that contains
+    only the Unknown Port (0x0000:0x0000) entry and use it.
+    """
     empty = {"serial_ports": []}
     name = os.path.basename(path) if path else "serial_ports.json"
     if not path or not os.path.exists(path):
+        if create_if_missing and path:
+            payload = {"serial_ports": [unknown_uart_ic_entry()]}
+            try:
+                parent = os.path.dirname(path)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                with open(path, "w", encoding="utf-8") as handle:
+                    json.dump(payload, handle, indent=2)
+                    handle.write("\n")
+                return payload, None
+            except OSError:
+                return payload, (
+                    f"{name} is missing — using Unknown Port defaults."
+                )
         return empty, f"{name} is missing — no known UART ICs."
     try:
         with open(path, encoding="utf-8") as handle:
@@ -1061,31 +1125,38 @@ def devices_info_list(payload):
 
 
 def match_uart_ic(ics, vid, pid=None):
-    """Matched serial_ports.json chip entry for a port VID/PID, or None.
+    """Matched serial_ports.json chip, or the Unknown Port fallback.
 
-    An entry with no pid matches any product ID from that vendor. Prefer an
-    exact VID+PID hit over a vid-only entry.
+    The 0x0000:0x0000 Unknown Port row is never an exact/vid-only hit for a
+    real adapter; it is only the fallback when there is no VID:PID match or
+    no USB IDs. An entry with no pid matches any product ID from that vendor.
+    Prefer an exact VID+PID hit over a vid-only entry.
     """
     port_vid, port_pid = parse_vid_pid(vid, pid)
-    if port_vid is None:
-        return None
     exact = None
     vid_only = None
-    for ic in ics or []:
-        if not isinstance(ic, dict):
-            continue
-        cvid = parse_usb_id(ic.get("vid"))
-        if cvid is None or cvid != port_vid:
-            continue
-        cpid = parse_usb_id(ic.get("pid")) if ic.get("pid") not in (None, "") else None
-        if cpid is not None:
-            if port_pid is not None and cpid == port_pid:
-                exact = ic
-                break
-            continue
-        if vid_only is None:
-            vid_only = ic
-    return exact or vid_only
+    if port_vid is not None:
+        for ic in ics or []:
+            if not isinstance(ic, dict) or is_unknown_uart_ic(ic):
+                continue
+            cvid = parse_usb_id(ic.get("vid"))
+            if cvid is None or cvid != port_vid:
+                continue
+            cpid = (
+                parse_usb_id(ic.get("pid"))
+                if ic.get("pid") not in (None, "")
+                else None
+            )
+            if cpid is not None:
+                if port_pid is not None and cpid == port_pid:
+                    exact = ic
+                    break
+                continue
+            if vid_only is None:
+                vid_only = ic
+        if exact or vid_only:
+            return exact or vid_only
+    return unknown_uart_ic(ics)
 
 
 def match_device_info(devices, manufacturer, model):

@@ -449,7 +449,16 @@ class RegexAndDeviceColumnTests(unittest.TestCase):
                 "Some other adapter",
                 "0x0000:0x0001",
             ),
-            "Some other adapter",
+            "Unknown Port",
+        )
+        self.assertEqual(
+            app._driver_or_device_column(
+                "Available",
+                None,
+                "no USB IDs",
+                None,
+            ),
+            "Unknown Port",
         )
 
     def test_identified_row_prefers_devices_info_short_description(self):
@@ -1236,8 +1245,8 @@ class EmptyAutomatedListAppTests(unittest.TestCase):
         app._sync_port_selection_ui = MagicMock()
         app._refresh_identified_device_message = MagicMock()
         SerialPortApp._refresh_settings_port_list(app)
-        self.assertEqual(store.get("values"), ["COM4"])
-        app.settings_port_var.set.assert_called_with("COM4")
+        self.assertEqual(store.get("values"), ["COM 4"])
+        app.settings_port_var.set.assert_called_with("COM 4")
         self.assertNotIn("No Ports Available", store.get("values"))
 
     def test_in_use_filter_hiding_all_rows_is_empty(self):
@@ -1255,8 +1264,8 @@ class EmptyAutomatedListAppTests(unittest.TestCase):
 
         app.show_in_use_var = _Flag(True)
         SerialPortApp._refresh_settings_port_list(app)
-        self.assertEqual(store.get("values"), ["COM5"])
-        app.settings_port_var.set.assert_called_with("COM5")
+        self.assertEqual(store.get("values"), ["COM 5"])
+        app.settings_port_var.set.assert_called_with("COM 5")
 
     def test_show_status_empty_vs_non_empty(self):
         app = self._empty_app()
@@ -1264,7 +1273,7 @@ class EmptyAutomatedListAppTests(unittest.TestCase):
         app.port_status_var.set.assert_called_with("No Ports available")
         app.port_data = [("Available", "COM8", None, None, "d", None)]
         SerialPortApp._show_bottom_port_status(app, "COM8")
-        app.port_status_var.set.assert_called_with("COM8")
+        app.port_status_var.set.assert_called_with("COM 8")
 
     def test_held_port_missing_from_table_still_empty_final_state(self):
         app = self._empty_app()
@@ -1554,8 +1563,8 @@ class DevicePickAndHandoffTests(unittest.TestCase):
         app.device_message_var = app.device_status_var
 
         app._store_bottom_port_status("COM8")
-        app.port_status_var.set.assert_called_with("COM8")
-        self.assertEqual(bottom_port_status_text("COM8", "selected"), "COM8")
+        app.port_status_var.set.assert_called_with("COM 8")
+        self.assertEqual(bottom_port_status_text("COM8", "selected"), "COM 8")
 
         app._store_bottom_port_status(
             "COM8",
@@ -1565,9 +1574,9 @@ class DevicePickAndHandoffTests(unittest.TestCase):
             parity="N",
             stop_bits=1,
         )
-        app.port_status_var.set.assert_called_with("COM8   115,200   8 - N - 1 - N")
+        app.port_status_var.set.assert_called_with("COM 8   115,200   8 - N - 1 - N")
         app._show_bottom_port_status("COM8")
-        app.port_status_var.set.assert_called_with("COM8   115,200   8 - N - 1 - N")
+        app.port_status_var.set.assert_called_with("COM 8   115,200   8 - N - 1 - N")
 
         app._store_bottom_port_status(
             "COM8",
@@ -1577,14 +1586,14 @@ class DevicePickAndHandoffTests(unittest.TestCase):
             parity="N",
             stop_bits=1,
         )
-        app.port_status_var.set.assert_called_with("COM8   460,800   8 - N - 1 - N")
+        app.port_status_var.set.assert_called_with("COM 8   460,800   8 - N - 1 - N")
 
         app._store_bottom_port_status("COM8", "failed")
-        app.port_status_var.set.assert_called_with("COM8 - Failed to open")
+        app.port_status_var.set.assert_called_with("COM 8 - Failed to open")
 
         app._store_bottom_port_status("COM256", "failed")
-        app.port_status_var.set.assert_called_with("COM256 - Failed to open")
-        self.assertIn("COM256 - Failed to open", port_status_size_samples())
+        app.port_status_var.set.assert_called_with("COM 256 - Failed to open")
+        self.assertIn("COM 256 - Failed to open", port_status_size_samples())
 
     def test_manual_device_pick_does_not_apply_port_settings(self):
         app = _bare_app()
@@ -1712,6 +1721,9 @@ class DevicePickAndHandoffTests(unittest.TestCase):
             },
         )
         self.assertEqual(payload["port"], "COM3")
+        app.settings_port_var.get.return_value = "COM 3"
+        self.assertEqual(app._select_handoff_payload()["port"], "COM3")
+        self.assertEqual(SerialPortApp._selected_port(app), "COM3")
         self.assertEqual(payload["baud"], 115200)
         self.assertEqual(payload["data_bits"], 8)
         self.assertEqual(payload["stop_bits"], 1)
