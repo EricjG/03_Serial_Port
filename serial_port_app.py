@@ -254,6 +254,150 @@ def _clone_ttk_element(style, dest_name, source_name, themes=_PICKER_COMBOBOX_CL
     return False
 
 
+def configure_borderless_popup(win, master):
+    """Remove the OS title bar without flashing a decorated frame.
+
+    Withdraw first, then configure, then the caller deiconifies. On Windows,
+    overrideredirect after the window is already mapped paints the title bar
+    for a frame. Transient makes the popup owned by the main window so it
+    does not get its own taskbar button.
+
+    X11 ignores ``-topmost`` once a window is override-redirect, so topmost
+    is applied before overrideredirect there. Windows applies HWND_TOPMOST
+    after the popup is shown (see ``_present_borderless_popup``).
+    """
+    win.withdraw()
+    try:
+        win.transient(master)
+    except tk.TclError:
+        pass
+    if sys.platform != "win32":
+        try:
+            win.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+    win.overrideredirect(True)
+    _windows_popup_owner(win, master)
+
+
+def _windows_popup_owner(win, master):
+    """Owned tool window so a borderless popup has no taskbar button.
+
+    ``transient()`` is the portable owner hint. Override-redirect on Windows
+    can still leave ``WS_EX_APPWINDOW``, which creates a taskbar button.
+    Clearing that bit and setting ``WS_EX_TOOLWINDOW`` while the popup is
+    withdrawn avoids it. No-op off Windows.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+    except ImportError:
+        return
+    try:
+        user32 = ctypes.windll.user32
+        GWL_EXSTYLE = -20
+        GWLP_HWNDPARENT = -8
+        WS_EX_TOOLWINDOW = 0x00000080
+        WS_EX_APPWINDOW = 0x00040000
+        hwnd = user32.GetParent(int(win.winfo_id())) or int(win.winfo_id())
+        owner = user32.GetParent(int(master.winfo_id())) or int(master.winfo_id())
+        if ctypes.sizeof(ctypes.c_void_p) == 8:
+            get_long = user32.GetWindowLongPtrW
+            set_long = user32.SetWindowLongPtrW
+        else:
+            get_long = user32.GetWindowLongW
+            set_long = user32.SetWindowLongW
+        get_long.restype = ctypes.c_void_p
+        get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        set_long.restype = ctypes.c_void_p
+        set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+        if owner:
+            set_long(hwnd, GWLP_HWNDPARENT, owner)
+        style = int(get_long(hwnd, GWL_EXSTYLE) or 0)
+        style = (style & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW
+        set_long(hwnd, GWL_EXSTYLE, style)
+    except (AttributeError, OSError, tk.TclError, TypeError, ValueError):
+        return
+
+
+def _present_borderless_popup(win):
+    """Map a withdrawn borderless popup, keep it above, and give it focus.
+
+    Overrideredirect windows on Windows often ignore the first focus call
+    until they are mapped, so focus is forced again on idle after ``<Map>``.
+    """
+    win.deiconify()
+    win.lift()
+    try:
+        win.attributes("-topmost", True)
+    except tk.TclError:
+        pass
+
+    def _focus():
+        if not win.winfo_exists():
+            return
+        try:
+            if not int(win.winfo_viewable() or 0):
+                win.after(20, _focus)
+                return
+            win.lift()
+            try:
+                win.grab_set()
+            except tk.TclError:
+                pass
+            win.focus_force()
+            win.focus_set()
+        except tk.TclError:
+            return
+
+    try:
+        win.grab_set()
+    except tk.TclError:
+        pass
+    _focus()
+    win.after_idle(_focus)
+    win.bind("<Map>", lambda _event: win.after_idle(_focus), add="+")
+
+
+def _bind_popup_keys(win, on_return, on_escape):
+    """Enter runs on_return, Esc runs on_escape, including when a child is focused.
+
+    The custom bindtag is first so a class binding cannot swallow the key.
+    The same scripts are also bound on the toplevel (``win.bind``) so the
+    sequences are visible on the popup itself.
+    """
+    tag = f"PopupKeys{id(win)}"
+
+    def _return(_event=None):
+        on_return()
+        return "break"
+
+    def _escape(_event=None):
+        on_escape()
+        return "break"
+
+    win.bind_class(tag, "<Return>", _return)
+    win.bind_class(tag, "<KP_Enter>", _return)
+    win.bind_class(tag, "<Escape>", _escape)
+
+    def _tag(widget):
+        try:
+            tags = widget.bindtags()
+        except tk.TclError:
+            return
+        if tag not in tags:
+            widget.bindtags((tag,) + tags)
+        for child in widget.winfo_children():
+            _tag(child)
+
+    _tag(win)
+    win.bind("<Return>", _return)
+    win.bind("<KP_Enter>", _return)
+    win.bind("<Escape>", _escape)
+    return tag
+
+
 def configure_picker_combobox_style(style, font=None):
     """Picker.TCombobox: cloned flat arrow + borderless field; wrap is the outline."""
     for dest_name, source_name in _PICKER_COMBOBOX_ELEMENTS:
@@ -2236,15 +2380,22 @@ class SerialPortApp:
 
     def _open_port_settings_dialog(self):
         if self._settings_dialog is not None and self._settings_dialog.winfo_exists():
-            self._settings_dialog.lift()
-            self._settings_dialog.focus_force()
+            win = self._settings_dialog
+            try:
+                win.lift()
+                win.attributes("-topmost", True)
+                win.grab_set()
+                win.focus_force()
+            except tk.TclError:
+                pass
             return
 
         win = tk.Toplevel(self.root)
         self._settings_dialog = win
+        # Withdraw, drop the title bar, then show later. No taskbar button.
+        configure_borderless_popup(win, self.root)
         win.title("Port Settings")
         win.configure(bg=UI_BG)
-        win.transient(self.root)
         win.resizable(False, False)
         self._apply_window_icon(win)
 
@@ -2270,12 +2421,31 @@ class SerialPortApp:
         for var in (parity_var, data_var, stop_var, flow_var):
             var.trace_add("write", sync_preview)
 
+        keep_above_id = {"id": None}
+
+        def _detach_keep_above():
+            funcid = keep_above_id["id"]
+            keep_above_id["id"] = None
+            if funcid is None:
+                return
+            try:
+                self.root.unbind("<FocusIn>", funcid)
+            except tk.TclError:
+                pass
+
         def close_dialog():
+            if not win.winfo_exists():
+                _detach_keep_above()
+                if self._settings_dialog is win:
+                    self._settings_dialog = None
+                return
             if self._settings_dialog is win:
                 self._settings_dialog = None
             win.destroy()
 
         def on_select():
+            if not win.winfo_exists():
+                return
             self.settings_parity_var.set(parity_var.get())
             self.settings_data_var.set(data_var.get())
             self.settings_stop_var.set(stop_var.get())
@@ -2284,12 +2454,61 @@ class SerialPortApp:
             self._mark_port_status_unknown()
             close_dialog()
 
-        win.protocol("WM_DELETE_WINDOW", close_dialog)
+        def _on_destroy(event):
+            # Child teardown also reports Destroy through the toplevel bindtag.
+            if str(getattr(event, "widget", "")) != str(win):
+                return
+            _detach_keep_above()
+            if self._settings_dialog is win:
+                self._settings_dialog = None
 
+        keeping_above = {"on": False}
+
+        def _keep_above(_event=None):
+            # Clicking the main window must not bury the borderless popup.
+            if keeping_above["on"] or not win.winfo_exists():
+                if not win.winfo_exists():
+                    _detach_keep_above()
+                return
+            keeping_above["on"] = True
+            try:
+                try:
+                    focused = win.focus_get()
+                except tk.TclError:
+                    focused = None
+                if focused is not None and "popdown" in str(focused).lower():
+                    try:
+                        win.lift()
+                    except tk.TclError:
+                        pass
+                    return
+                try:
+                    win.lift()
+                    win.attributes("-topmost", True)
+                    win.focus_force()
+                except tk.TclError:
+                    pass
+            finally:
+                keeping_above["on"] = False
+
+        win.protocol("WM_DELETE_WINDOW", close_dialog)
+        win.bind("<Destroy>", _on_destroy, add="+")
+
+        # 1px black edge so the popup reads without an OS frame, then the
+        # same 3px orange frame as the main window.
         shell = tk.Frame(
-            win, bg=UI_ORANGE, padx=UI_ORANGE_BORDER, pady=UI_ORANGE_BORDER
+            win,
+            bg=UI_ORANGE,
+            padx=UI_ORANGE_BORDER,
+            pady=UI_ORANGE_BORDER,
+            highlightthickness=1,
+            highlightbackground="#000000",
+            highlightcolor="#000000",
+            bd=0,
+            takefocus=1,
         )
         shell.pack(fill=tk.BOTH, expand=True)
+        self._settings_dialog_edge = shell
         inner = tk.Frame(shell, bg=UI_BG, padx=UI_PAD, pady=UI_PAD)
         inner.pack(fill=tk.BOTH, expand=True)
 
@@ -2360,8 +2579,7 @@ class SerialPortApp:
         )
         applied_wrap.pack(side=tk.LEFT)
 
-        win.bind("<Return>", lambda _e: on_select())
-        win.bind("<Escape>", lambda _e: close_dialog())
+        _bind_popup_keys(win, on_select, close_dialog)
 
         win.update_idletasks()
         px = self.root.winfo_rootx() + max(
@@ -2371,8 +2589,11 @@ class SerialPortApp:
             0, (self.root.winfo_height() - win.winfo_height()) // 2
         )
         win.geometry(f"+{px}+{py}")
-        win.grab_set()
-        win.focus_force()
+        _present_borderless_popup(win)
+        try:
+            keep_above_id["id"] = self.root.bind("<FocusIn>", _keep_above, add="+")
+        except tk.TclError:
+            keep_above_id["id"] = None
 
     def _build_bottom_bar(self, parent):
         """Port Status / Device Status inline left; Select then Exit on the right."""

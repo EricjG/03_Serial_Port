@@ -102,6 +102,8 @@ When the list is empty, Open and Select are grayed out with the same `_set_butto
 
 ## Port Settings dialog
 - Open by **click** on the main **Settings** value
+- No OS title bar and no window X (borderless popup). A 1px black outline is the outer edge, then the orange 3px frame, so the edge is clear without the OS frame
+- Centered over the main window, modal, and kept above it. No separate taskbar button. Clicking the main window does not bury it
 - Orange 3px outer border; 8px padding; light-blue box with black 1px outline
 - Title **Port Settings** upper-left in the blue box
 - Defaults: Data Bits 8, Parity None, Stop Bits 1, Flow None
@@ -116,10 +118,10 @@ When the list is empty, Open and Select are grayed out with the same `_set_butto
 - Below white box, still in blue: cream readonly current applied settings + **Exit** (96px)
 - Preview lines are sized from the longest legal settings string (`8 - Space - 2 - xON/xOFF`)
 - **Select** applies values, updates main Settings, sets Port Status to **Unknown**, closes
-- **Exit** / window X closes without applying
-- Enter = Select, Escape = Exit
+- **Exit** and **Esc** close without applying (same as the old window X). There is no title-bar X
+- **Enter** = Select
 
 ## Window
 - Default size fits the content at 6 Automated rows: 3px orange frame, then 8px padding on every edge (including the bottom). No extra empty band below Port Status / Select / Exit. Raising the list minimum does not shrink this opening height
 - Minimum *width* still fits that content (Device Status labels, Port dropdown, Open/Identify). Minimum *height* is the same layout with the Automated table showing exactly **two** rows and the vertical scrollbar still visible. No maximum height. Title strip, Manually boxes, and the bottom bar keep their height; only the table row has grid weight, so every extra pixel of a taller window goes to the list
-- Title-bar icon is a drawn DE-9 (DB9) connector face (Iris orange, 5+4 pins), not the default Tk feather. Files in `assets/` (`serial_icon_16/24/32/48/256.png`, `serial_icon.png`, multi-size `serial_icon.ico` with BMP 16/24/32/48 plus PNG 256). Path is relative to the script, or `sys._MEIPASS` when frozen. Linux uses `iconphoto`. Windows uses `root.iconbitmap(default=…)` plus `SetCurrentProcessExplicitAppUserModelID` so the title bar and taskbar show the DE-9. The Settings pop-up and device editor get the same icon. A failed load is logged and PNG `iconphoto` is the fallback.
+- Title-bar icon is a drawn DE-9 (DB9) connector face (Iris orange, 5+4 pins), not the default Tk feather. Files in `assets/` (`serial_icon_16/24/32/48/256.png`, `serial_icon.png`, multi-size `serial_icon.ico` with BMP 16/24/32/48 plus PNG 256). Path is relative to the script, or `sys._MEIPASS` when frozen. Linux uses `iconphoto`. Windows uses `root.iconbitmap(default=…)` plus `SetCurrentProcessExplicitAppUserModelID` so the title bar and taskbar show the DE-9. The device editor gets the same icon. The Port Settings popup has no title bar, so that icon is not shown in a caption. A failed load is logged and PNG `iconphoto` is the fallback.
