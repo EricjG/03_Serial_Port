@@ -14,7 +14,11 @@ DATA_BITS_CHOICES = ("8", "7", "6", "5")
 STOP_BITS_CHOICES = ("1", "2")
 PARITY_CHOICES = ("None", "Odd", "Even", "Mark", "Space")
 FLOW_XOFF_XON = "xOff/xOn"
-FLOW_CHOICES = ("None", "RTS/CTS", FLOW_XOFF_XON)
+FLOW_DTR_DSR = "DTR/DSR"
+FLOW_FULL = "Full"
+# Stored choice order. xON/xOFF stays the existing token xOff/xOn; the
+# combobox and settings words show FLOW_DISPLAY_XON_XOFF instead.
+FLOW_CHOICES = ("None", "RTS/CTS", FLOW_DTR_DSR, FLOW_XOFF_XON, FLOW_FULL)
 FLOW_DISPLAY_XON_XOFF = "xON/xOFF"
 FLOW_ALIASES = {
     "XON/XOFF": FLOW_XOFF_XON,
@@ -51,19 +55,27 @@ SETTINGS_DIALOG_FIELDS = (
 )
 FLOW_SUMMARY_NONE = "No Flow"
 FLOW_SUMMARY_XON_XOFF = "XON/XOFF"
+FLOW_SUMMARY_DTR_DSR = "DTR/DSR"
+FLOW_SUMMARY_FULL = "Full"
 _FLOW_SUMMARY_LABELS = {
     "None": FLOW_SUMMARY_NONE,
     "NO FLOW": FLOW_SUMMARY_NONE,
     FLOW_SUMMARY_NONE: FLOW_SUMMARY_NONE,
     "RTS/CTS": "RTS/CTS",
+    FLOW_DTR_DSR: FLOW_SUMMARY_DTR_DSR,
+    "DTR/DSR": FLOW_SUMMARY_DTR_DSR,
+    FLOW_FULL: FLOW_SUMMARY_FULL,
+    "FULL": FLOW_SUMMARY_FULL,
     FLOW_XOFF_XON: FLOW_SUMMARY_XON_XOFF,
     "XON/XOFF": FLOW_SUMMARY_XON_XOFF,
     "XOFF/XON": FLOW_SUMMARY_XON_XOFF,
 }
-# Single-letter flow for Settings / Port Status: N none, R RTS/CTS, X XON/XOFF.
+# Single-letter flow for Port Status: N none, R RTS/CTS, D DTR/DSR, X XON/XOFF, F Full.
 FLOW_LETTER_NONE = "N"
 FLOW_LETTER_RTS_CTS = "R"
+FLOW_LETTER_DTR_DSR = "D"
 FLOW_LETTER_XON_XOFF = "X"
+FLOW_LETTER_FULL = "F"
 _FLOW_LETTER = {
     "None": FLOW_LETTER_NONE,
     "NONE": FLOW_LETTER_NONE,
@@ -72,10 +84,16 @@ _FLOW_LETTER = {
     FLOW_SUMMARY_NONE: FLOW_LETTER_NONE,
     "RTS/CTS": FLOW_LETTER_RTS_CTS,
     "R": FLOW_LETTER_RTS_CTS,
+    FLOW_DTR_DSR: FLOW_LETTER_DTR_DSR,
+    "DTR/DSR": FLOW_LETTER_DTR_DSR,
+    "D": FLOW_LETTER_DTR_DSR,
     FLOW_XOFF_XON: FLOW_LETTER_XON_XOFF,
     "XON/XOFF": FLOW_LETTER_XON_XOFF,
     "XOFF/XON": FLOW_LETTER_XON_XOFF,
     "X": FLOW_LETTER_XON_XOFF,
+    FLOW_FULL: FLOW_LETTER_FULL,
+    "FULL": FLOW_LETTER_FULL,
+    "F": FLOW_LETTER_FULL,
 }
 
 PORT_STATUS_CLOSED = "Closed"
@@ -161,7 +179,7 @@ def unique_labeled_items(items, label_of):
 
 
 def format_flow_summary(flow):
-    """Long flow names: No Flow, RTS/CTS, XON/XOFF."""
+    """Long flow names: No Flow, RTS/CTS, DTR/DSR, XON/XOFF, Full."""
     text = "" if flow is None else str(flow).strip()
     if not text:
         return FLOW_SUMMARY_NONE
@@ -175,7 +193,7 @@ def format_flow_summary(flow):
 
 
 def format_flow_letter(flow):
-    """Single-letter flow: N none, R RTS/CTS, X XON/XOFF."""
+    """Single-letter flow: N none, R RTS/CTS, D DTR/DSR, X XON/XOFF, F Full."""
     text = "" if flow is None else str(flow).strip()
     if not text:
         return FLOW_LETTER_NONE
@@ -189,13 +207,26 @@ def format_flow_letter(flow):
 
 
 def format_flow_words(flow):
-    """Settings-field flow: None, RTS/CTS, xON/xOFF."""
+    """Settings-field / combobox flow: None, RTS/CTS, DTR/DSR, xON/xOFF, Full."""
     letter = format_flow_letter(flow)
     if letter == FLOW_LETTER_RTS_CTS:
         return "RTS/CTS"
+    if letter == FLOW_LETTER_DTR_DSR:
+        return FLOW_DTR_DSR
     if letter == FLOW_LETTER_XON_XOFF:
         return FLOW_DISPLAY_XON_XOFF
+    if letter == FLOW_LETTER_FULL:
+        return FLOW_FULL
     return "None"
+
+
+def flow_menu_values(choices=None):
+    """Flow combobox labels, same order as the stored choices.
+
+    xOff/xOn is shown as xON/xOFF. The stored token stays xOff/xOn.
+    """
+    source = FLOW_CHOICES if choices is None else choices
+    return tuple(format_flow_words(item) for item in source)
 
 
 def join_setting_parts(*parts):
@@ -405,17 +436,23 @@ def ui_settings_from_device(device):
     }
 
 
+def _match_flow_choice(text):
+    """Stored flow choice for text, or None when it is not a known choice."""
+    if text in FLOW_CHOICES:
+        return text
+    folded = text.casefold()
+    for choice in FLOW_CHOICES:
+        if str(choice).casefold() == folded:
+            return choice
+    return FLOW_ALIASES.get(text) or FLOW_ALIASES.get(text.upper())
+
+
 def normalize_flow_choice(flow):
-    """Map old/alias spellings onto the slide-3 Flow list."""
+    """Map old/alias spellings onto the Flow list. Unknown → None."""
     text = "" if flow is None else str(flow).strip()
     if not text:
         return "None"
-    if text in FLOW_CHOICES:
-        return text
-    mapped = FLOW_ALIASES.get(text) or FLOW_ALIASES.get(text.upper())
-    if mapped:
-        return mapped
-    return "None"
+    return _match_flow_choice(text) or "None"
 
 
 def _data_bits_choice_label(value):
@@ -449,9 +486,7 @@ def _flow_choice_label(value):
     text = "" if value is None else str(value).strip()
     if not text:
         return None
-    if text in FLOW_CHOICES:
-        return text
-    return FLOW_ALIASES.get(text) or FLOW_ALIASES.get(text.upper())
+    return _match_flow_choice(text)
 
 
 def _choice_labels(value, label_of):
@@ -733,12 +768,38 @@ def normalize_bottom_port_status_kind(kind):
     return _BOTTOM_PORT_STATUS_KIND_ALIASES.get(text.lower(), PORT_STATUS_KIND_SELECTED)
 
 
+def serial_flow_kwargs(flow):
+    """UI flow choice → pyserial rtscts / dsrdtr / xonxoff.
+
+    None clears all three. RTS/CTS sets rtscts. DTR/DSR sets dsrdtr.
+    xON/xOFF (stored xOff/xOn, plus the old aliases) sets xonxoff.
+    Full sets rtscts and dsrdtr together and leaves xonxoff off.
+    """
+    choice = normalize_flow_choice(flow)
+    return {
+        "rtscts": choice in ("RTS/CTS", FLOW_FULL),
+        "dsrdtr": choice in (FLOW_DTR_DSR, FLOW_FULL),
+        "xonxoff": choice == FLOW_XOFF_XON,
+    }
+
+
 def flow_choice_from_serial_flags(settings=None):
-    """pyserial rtscts/xonxoff flags → UI flow choice."""
+    """pyserial rtscts/dsrdtr/xonxoff flags → stored UI flow choice.
+
+    rtscts and dsrdtr together are Full. A single hardware flag wins over
+    xonxoff, matching the old rtscts-before-xonxoff order.
+    """
     settings = settings or {}
-    if settings.get("rtscts"):
+    rtscts = bool(settings.get("rtscts"))
+    dsrdtr = bool(settings.get("dsrdtr"))
+    xonxoff = bool(settings.get("xonxoff"))
+    if rtscts and dsrdtr:
+        return FLOW_FULL
+    if rtscts:
         return "RTS/CTS"
-    if settings.get("xonxoff"):
+    if dsrdtr:
+        return FLOW_DTR_DSR
+    if xonxoff:
         return FLOW_XOFF_XON
     return "None"
 

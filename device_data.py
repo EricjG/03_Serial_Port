@@ -44,7 +44,7 @@ def unknown_uart_ic_entry():
             "data_bits": [8, 7, 6, 5],
             "stop_bits": [1, 2],
             "parity": ["None", "Odd", "Even", "Mark", "Space"],
-            "flow_control": ["None", "RTS/CTS", "XON/XOFF"],
+            "flow_control": ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
         },
     }
 
@@ -396,13 +396,20 @@ def ttl_level_to_pyserial(level):
 
 
 def set_control_line(ser, line, ttl_level):
-    """Drive DTR or RTS to a TTL High/Low level (pyserial polarity)."""
+    """Drive DTR or RTS to a TTL High/Low level (pyserial polarity).
+
+    When the port was opened with dsrdtr (Flow DTR/DSR or Full), pyserial
+    owns DTR as the handshake line. A manual DTR write would clear that
+    handshake, so this leaves DTR alone in that case. RTS is unchanged.
+    """
     value = ttl_level_to_pyserial(ttl_level)
     name = str(line or "").strip().upper()
     if name == "RTS":
         ser.rts = value
-    else:
-        ser.dtr = value
+        return
+    if getattr(ser, "dsrdtr", False):
+        return
+    ser.dtr = value
 
 
 def format_sent_message(message):
@@ -677,6 +684,10 @@ def run_reset_sequence(ser, device, port="?", log=None, sleep=time.sleep):
     if not reset:
         return True, "", None
     line = reset.get("line") or "DTR"
+    if str(line).upper() == "DTR" and getattr(ser, "dsrdtr", False):
+        if callable(log):
+            log(f"{port} - DTR reset skipped; DTR is the handshake line")
+        return False, "", "DTR is the handshake line"
     pulse_ms = max(0, _as_int(reset.get("pulse_ms"), 0) or 0)
     set_control_line(ser, line, reset.get("reset_state"))
     if pulse_ms:

@@ -75,6 +75,26 @@ class TtlMappingTests(unittest.TestCase):
         self.assertTrue(ttl_level_to_pyserial("Low"))
         self.assertTrue(ttl_level_to_pyserial("low"))
 
+    def test_dtr_write_is_skipped_while_dsrdtr_handshake_is_on(self):
+        ser = FakeSerial("COM8", dsrdtr=True)
+        set_control_line(ser, "DTR", "Low")
+        set_control_line(ser, "DTR", "High")
+        self.assertFalse(any(event[0] == "dtr" for event in ser.events))
+        set_control_line(ser, "RTS", "Low")
+        self.assertEqual(ser.events[-1][0], "rts")
+        logs = []
+        ok, _received, error = run_reset_sequence(
+            ser,
+            _mb607(),
+            port="COM8",
+            log=logs.append,
+            sleep=lambda _s: None,
+        )
+        self.assertFalse(ok)
+        self.assertEqual(error, "DTR is the handshake line")
+        self.assertTrue(any("handshake" in line for line in logs))
+        self.assertFalse(any(event[0] == "dtr" for event in ser.events))
+
     def test_dtr_and_rts_use_the_same_mapping(self):
         ser = FakeSerial("COM8")
         ser.events.clear()

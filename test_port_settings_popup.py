@@ -126,6 +126,30 @@ _PROBE = textwrap.dedent(
     if named(win, "Select") is None or named(win, "Exit") is None:
         failures.append("Select/Exit buttons missing")
 
+    def flow_combo(win):
+        found = []
+
+        def walk(widget):
+            if widget.winfo_class() == "TCombobox":
+                values = [str(v) for v in widget.cget("values")]
+                if "DTR/DSR" in values or "xON/xOFF" in values or "Full" in values:
+                    found.append((widget, values))
+            for child in widget.winfo_children():
+                walk(child)
+
+        walk(win)
+        return found
+
+    flows = flow_combo(win)
+    if len(flows) != 1:
+        failures.append(f"expected one Flow combobox, found {flows!r}")
+    else:
+        _flow_widget, flow_values = flows[0]
+        if flow_values != ["None", "RTS/CTS", "DTR/DSR", "xON/xOFF", "Full"]:
+            failures.append(f"Flow choices {flow_values!r}")
+        if str(_flow_widget.get()) != "None":
+            failures.append(f"Flow current { _flow_widget.get()!r} != 'None'")
+
     again = open_dialog()
     if str(again) != str(win) or not again.winfo_exists():
         failures.append("second open created another popup")

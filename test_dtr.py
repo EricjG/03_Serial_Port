@@ -15,6 +15,7 @@ from test_device_identity import (
     _bare_app,
     _device_by_model,
 )
+from picker_logic import serial_flow_kwargs
 from serial_port_app import (
     DTR_IDLE,
     SerialPortApp,
@@ -65,6 +66,24 @@ class OpenSerialIdleDtrTests(FakeSerialTests):
         _assert_idle_dtr_before_open(self, ser)
         self.assertEqual(ser.kwargs.get("baudrate"), 115200)
         self.assertEqual(ser.kwargs.get("rtscts"), False)
+
+    def test_dsrdtr_open_does_not_assign_dtr(self):
+        with patch("serial_port_app.serial.Serial", FakeSerial):
+            ser = open_serial_idle_dtr(
+                "COM8",
+                timeout=1,
+                baudrate=115200,
+                rtscts=True,
+                dsrdtr=True,
+                xonxoff=False,
+            )
+        self.assertTrue(ser.is_open)
+        self.assertTrue(ser.dsrdtr)
+        self.assertFalse(any(event[0] == "dtr" for event in ser.events))
+        self.assertFalse(any(event[0] == "rts" for event in ser.events))
+        self.assertTrue(any(event[0] == "open" for event in ser.events))
+        self.assertEqual(ser.kwargs.get("dsrdtr"), True)
+        self.assertEqual(ser.kwargs.get("rtscts"), True)
 
     def test_open_failure_still_sets_dtr_false_first(self):
         FakeSerial.fail_open = True
@@ -137,6 +156,26 @@ class OpenSerialIdleDtrTests(FakeSerialTests):
             )
         _assert_idle_dtr_before_open(self, FakeSerial.instances[0])
         self.assertGreaterEqual(FakeSerial.instances[0].close_calls, 1)
+
+    def test_ui_open_kwargs_follow_the_five_flow_choices(self):
+        app = _bare_app()
+        app.settings_baud_var = MagicMock()
+        app.settings_baud_var.get.return_value = "115200"
+        app.settings_parity_var = MagicMock()
+        app.settings_parity_var.get.return_value = "None"
+        app.settings_data_var = MagicMock()
+        app.settings_data_var.get.return_value = "8"
+        app.settings_stop_var = MagicMock()
+        app.settings_stop_var.get.return_value = "1"
+        app.settings_flow_var = MagicMock()
+        app._parse_baud = lambda _text: 115200
+        for flow in ("None", "RTS/CTS", "DTR/DSR", "xOff/xOn", "xON/xOFF", "Full"):
+            app.settings_flow_var.get.return_value = flow
+            settings = SerialPortApp._serial_settings_from_ui(app)
+            flags = serial_flow_kwargs(flow)
+            self.assertEqual(settings["rtscts"], flags["rtscts"], flow)
+            self.assertEqual(settings["dsrdtr"], flags["dsrdtr"], flow)
+            self.assertEqual(settings["xonxoff"], flags["xonxoff"], flow)
 
     def test_temp_reset_button_symbols_are_gone(self):
         self.assertFalse(hasattr(SerialPortApp, "_on_temp_dtr_reset"))

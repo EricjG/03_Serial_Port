@@ -29,8 +29,13 @@ from picker_logic import (
     format_identify_reply_preview,
     format_port_scan_header,
     format_scan_usb_id,
+    FLOW_DTR_DSR,
+    FLOW_FULL,
+    flow_choice_from_serial_flags,
+    flow_menu_values,
     format_flow_letter,
     format_flow_summary,
+    serial_flow_kwargs,
     format_serial_frame,
     identify_attempt_message,
     identify_attempt_result,
@@ -163,6 +168,10 @@ class SettingsTextTests(unittest.TestCase):
         self.assertEqual(format_flow_summary("RTS/CTS"), "RTS/CTS")
         self.assertEqual(format_flow_summary(FLOW_XOFF_XON), "XON/XOFF")
         self.assertEqual(format_flow_summary("XON/XOFF"), "XON/XOFF")
+        self.assertEqual(format_flow_summary("DTR/DSR"), "DTR/DSR")
+        self.assertEqual(format_flow_summary(FLOW_DTR_DSR), "DTR/DSR")
+        self.assertEqual(format_flow_summary("Full"), "Full")
+        self.assertEqual(format_flow_summary("FULL"), "Full")
 
     def test_settings_field_uses_full_words_and_xon_xoff_display(self):
         self.assertEqual(
@@ -184,6 +193,16 @@ class SettingsTextTests(unittest.TestCase):
         self.assertEqual(format_flow_words(FLOW_XOFF_XON), FLOW_DISPLAY_XON_XOFF)
         self.assertEqual(format_flow_words("XON/XOFF"), "xON/xOFF")
         self.assertEqual(format_flow_words("None"), "None")
+        self.assertEqual(format_flow_words("DTR/DSR"), "DTR/DSR")
+        self.assertEqual(format_flow_words("Full"), "Full")
+        self.assertEqual(
+            format_settings_words("8", "1", "None", "DTR/DSR"),
+            "8 - None - 1 - DTR/DSR",
+        )
+        self.assertEqual(
+            format_settings_words("8", "1", "None", "Full"),
+            "8 - None - 1 - Full",
+        )
         self.assertEqual(FLOW_DISPLAY_XON_XOFF, "xON/xOFF")
 
     def test_flow_letters_are_n_r_x(self):
@@ -195,6 +214,20 @@ class SettingsTextTests(unittest.TestCase):
         self.assertEqual(format_flow_letter("N"), "N")
         self.assertEqual(format_flow_letter("R"), "R")
         self.assertEqual(format_flow_letter("X"), "X")
+        self.assertEqual(format_flow_letter("DTR/DSR"), "D")
+        self.assertEqual(format_flow_letter("dtr/dsr"), "D")
+        self.assertEqual(format_flow_letter("D"), "D")
+        self.assertEqual(format_flow_letter("Full"), "F")
+        self.assertEqual(format_flow_letter("FULL"), "F")
+        self.assertEqual(format_flow_letter("F"), "F")
+        self.assertEqual(
+            format_settings_text("8", "1", "None", "DTR/DSR"),
+            "8 - N - 1 - D",
+        )
+        self.assertEqual(
+            format_settings_text("8", "1", "None", "Full"),
+            "8 - N - 1 - F",
+        )
 
     def test_default_parity_is_none(self):
         self.assertEqual(DEFAULT_PARITY, "None")
@@ -688,10 +721,20 @@ class SlideOptionListTests(unittest.TestCase):
         self.assertEqual(DATA_BITS_CHOICES, ("8", "7", "6", "5"))
         self.assertEqual(STOP_BITS_CHOICES, ("1", "2"))
         self.assertEqual(PARITY_CHOICES, ("None", "Odd", "Even", "Mark", "Space"))
-        self.assertEqual(FLOW_CHOICES, ("None", "RTS/CTS", "xOff/xOn"))
+        self.assertEqual(
+            FLOW_CHOICES,
+            ("None", "RTS/CTS", "DTR/DSR", "xOff/xOn", "Full"),
+        )
+        self.assertEqual(
+            flow_menu_values(),
+            ("None", "RTS/CTS", "DTR/DSR", "xON/xOFF", "Full"),
+        )
+        self.assertEqual(FLOW_DTR_DSR, "DTR/DSR")
+        self.assertEqual(FLOW_FULL, "Full")
         self.assertNotIn("1.5", STOP_BITS_CHOICES)
         self.assertNotIn("DSR/DTR", FLOW_CHOICES)
         self.assertNotIn("XON/XOFF", FLOW_CHOICES)
+        self.assertNotIn("xON/xOFF", FLOW_CHOICES)
 
     def test_unknown_port_without_identified_device_uses_slide_settings_lists(self):
         expected = {
@@ -726,7 +769,7 @@ class SlideOptionListTests(unittest.TestCase):
                 "data_bits": [8, 7, 6, 5],
                 "stop_bits": [1, 2],
                 "parity": ["None", "Odd", "Even", "Mark", "Space"],
-                "flow_control": ["None", "RTS/CTS", "XON/XOFF"],
+                "flow_control": ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
             },
         }
         self.assertEqual(
@@ -795,10 +838,76 @@ class SlideOptionListTests(unittest.TestCase):
         self.assertEqual(parse_baud("9.6K"), 9600)
         self.assertEqual(parse_baud("  19,200  "), 19200)
 
+    def test_serial_flow_kwargs_for_each_choice(self):
+        expected = {
+            "None": {"rtscts": False, "dsrdtr": False, "xonxoff": False},
+            "RTS/CTS": {"rtscts": True, "dsrdtr": False, "xonxoff": False},
+            "DTR/DSR": {"rtscts": False, "dsrdtr": True, "xonxoff": False},
+            "xOff/xOn": {"rtscts": False, "dsrdtr": False, "xonxoff": True},
+            "xON/xOFF": {"rtscts": False, "dsrdtr": False, "xonxoff": True},
+            "XON/XOFF": {"rtscts": False, "dsrdtr": False, "xonxoff": True},
+            "Full": {"rtscts": True, "dsrdtr": True, "xonxoff": False},
+        }
+        for flow, flags in expected.items():
+            self.assertEqual(serial_flow_kwargs(flow), flags, flow)
+        self.assertEqual(serial_flow_kwargs(None), expected["None"])
+
+    def test_serial_flags_reverse_to_flow_choice(self):
+        self.assertEqual(flow_choice_from_serial_flags({}), "None")
+        self.assertEqual(
+            flow_choice_from_serial_flags(
+                {"rtscts": False, "dsrdtr": False, "xonxoff": False}
+            ),
+            "None",
+        )
+        self.assertEqual(
+            flow_choice_from_serial_flags({"rtscts": True}),
+            "RTS/CTS",
+        )
+        self.assertEqual(
+            flow_choice_from_serial_flags({"dsrdtr": True}),
+            "DTR/DSR",
+        )
+        self.assertEqual(
+            flow_choice_from_serial_flags({"xonxoff": True}),
+            "xOff/xOn",
+        )
+        self.assertEqual(
+            flow_choice_from_serial_flags({"rtscts": True, "dsrdtr": True}),
+            "Full",
+        )
+        self.assertEqual(
+            flow_choice_from_serial_flags(
+                {"rtscts": True, "dsrdtr": True, "xonxoff": True}
+            ),
+            "Full",
+        )
+        opened = bottom_port_status_fields_from_serial_settings(
+            {
+                "baudrate": 9600,
+                "bytesize": 8,
+                "parity": "N",
+                "stopbits": 1,
+                "rtscts": True,
+                "dsrdtr": True,
+                "xonxoff": False,
+            }
+        )
+        self.assertEqual(opened["flow_control"], "Full")
+        self.assertEqual(
+            bottom_port_status_text("COM8", "opened", **opened),
+            "COM 8   9,600   8 - N - 1 - F",
+        )
+
     def test_flow_aliases_map_to_xoff_xon(self):
         self.assertEqual(normalize_flow_choice("xOff/xOn"), "xOff/xOn")
         self.assertEqual(normalize_flow_choice("XON/XOFF"), "xOff/xOn")
+        self.assertEqual(normalize_flow_choice("xON/xOFF"), "xOff/xOn")
         self.assertEqual(normalize_flow_choice("DSR/DTR"), "None")
+        self.assertEqual(normalize_flow_choice("DTR/DSR"), "DTR/DSR")
+        self.assertEqual(normalize_flow_choice("dtr/dsr"), "DTR/DSR")
+        self.assertEqual(normalize_flow_choice("Full"), "Full")
+        self.assertEqual(normalize_flow_choice("full"), "Full")
         self.assertEqual(normalize_flow_choice(None), "None")
 
     def test_longest_settings_fits_xon_xoff(self):
@@ -1243,6 +1352,18 @@ class HandoffPayloadTests(unittest.TestCase):
             set(payload["device"]),
             {"manufacturer", "model", "short_description"},
         )
+
+    def test_select_returns_dtr_dsr_and_full(self):
+        for flow in ("DTR/DSR", "Full", "xOff/xOn"):
+            payload = select_handoff_payload(
+                port="COM8",
+                baud=115200,
+                data_bits=8,
+                stop_bits=1,
+                parity="None",
+                flow_control=flow,
+            )
+            self.assertEqual(payload["flow_control"], flow)
 
 
 class EmptyAutomatedListTests(unittest.TestCase):

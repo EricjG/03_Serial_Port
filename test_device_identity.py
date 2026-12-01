@@ -178,6 +178,7 @@ class FakeSerial:
     def __init__(self, port=None, **kwargs):
         self.port = port
         self.kwargs = kwargs
+        self.dsrdtr = bool(kwargs.get("dsrdtr", False))
         self.written = []
         self._dtr = True
         self._rts = True
@@ -2093,6 +2094,69 @@ class DeviceEditorLoadTests(unittest.TestCase):
             loaded,
             [{"vid": "0x0403", "pid": "0x6001"}, {"vid": "0x10C4"}],
         )
+
+    def test_editor_save_round_trips_flow_control(self):
+        folder = Path(tempfile.mkdtemp())
+        path = folder / "devices.json"
+        try:
+            path.write_text(
+                json.dumps(
+                    {
+                        "devices": [
+                            {
+                                "manufacturer": "A",
+                                "model": "DtrBox",
+                                "serial_parameters": {"flow_control": "DTR/DSR"},
+                            },
+                            {
+                                "manufacturer": "A",
+                                "model": "FullBox",
+                                "serial_parameters": {"flow_control": "Full"},
+                            },
+                            {
+                                "manufacturer": "A",
+                                "model": "XonBox",
+                                "serial_parameters": {"flow_control": "xOff/xOn"},
+                            },
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            editor = self._editor(str(path))
+            editor.devices = editor.load_devices()
+            by_model = {item["model"]: item for item in editor.devices}
+            self.assertEqual(
+                by_model["DtrBox"]["serial_parameters"]["flow_control"],
+                "DTR/DSR",
+            )
+            self.assertEqual(
+                by_model["FullBox"]["serial_parameters"]["flow_control"],
+                "Full",
+            )
+            self.assertEqual(
+                by_model["XonBox"]["serial_parameters"]["flow_control"],
+                "xOff/xOn",
+            )
+            editor.save_devices()
+            again = json.loads(path.read_text(encoding="utf-8"))
+            saved = {item["model"]: item for item in again["devices"]}
+            self.assertEqual(
+                saved["DtrBox"]["serial_parameters"]["flow_control"],
+                "DTR/DSR",
+            )
+            self.assertEqual(
+                saved["FullBox"]["serial_parameters"]["flow_control"],
+                "Full",
+            )
+            self.assertEqual(
+                saved["XonBox"]["serial_parameters"]["flow_control"],
+                "xOff/xOn",
+            )
+        finally:
+            if path.exists():
+                path.unlink()
+            folder.rmdir()
 
 
 def _header_app(*, in_use=False, scan_ports=False, scan_devices=False):

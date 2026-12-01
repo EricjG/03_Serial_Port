@@ -51,7 +51,10 @@ from device_data import (
 )
 from picker_logic import (
     DEFAULT_PARITY,
-    FLOW_XOFF_XON,
+    flow_menu_values,
+    format_flow_words,
+    normalize_flow_choice,
+    serial_flow_kwargs,
     MODE_MANUAL,
     PORT_STATUS_KIND_FAILED,
     PORT_STATUS_KIND_IDENTIFIED,
@@ -129,14 +132,25 @@ def open_serial_idle_dtr(port, **kwargs):
     Instantiating with a port opens immediately and can glitch DTR low.
     Build closed, set dtr=False, open(), then set dtr=False again. RTS is
     not touched here (existing rtscts / default RTS behavior stays as-is).
+
+    Flow DTR/DSR and Full pass dsrdtr=True. pyserial then owns DTR:
+    POSIX open() already skips its DTR update, and Windows sets
+    DTR_CONTROL_HANDSHAKE. The public dtr setter does not check dsrdtr, so
+    assigning ser.dtr after open forces the pin (TIOCM on POSIX,
+    EscapeCommFunction CLRDTR on Windows) and fights that handshake.
+    Those opens do not assign ser.dtr at all. A later DTR reset pulse is
+    skipped the same way (see run_reset_sequence).
     """
     kwargs = dict(kwargs)
     kwargs.pop("port", None)
+    handshake_dtr = bool(kwargs.get("dsrdtr"))
     ser = serial.Serial(None, **kwargs)
     ser.port = port
-    ser.dtr = DTR_IDLE
+    if not handshake_dtr:
+        ser.dtr = DTR_IDLE
     ser.open()
-    ser.dtr = DTR_IDLE
+    if not handshake_dtr:
+        ser.dtr = DTR_IDLE
     return ser
 
 # Page-3 look (cleaned Serial Port Application UI)
@@ -1975,15 +1989,14 @@ class SerialPortApp:
             "1.5": serial.STOPBITS_ONE_POINT_FIVE,
             "2": serial.STOPBITS_TWO,
         }
-        return {
+        settings = {
             "baudrate": self._parse_baud(self.settings_baud_var.get()),
             "parity": UI_TO_PARITY.get(self.settings_parity_var.get(), "N"),
             "bytesize": int(float(self.settings_data_var.get() or 8)),
             "stopbits": stop_map.get(stop_text, serial.STOPBITS_ONE),
-            "xonxoff": flow == FLOW_XOFF_XON,
-            "rtscts": flow == "RTS/CTS",
-            "dsrdtr": False,
         }
+        settings.update(serial_flow_kwargs(flow))
+        return settings
 
     def _device_for_label(self, label):
         device = self._device_for_unique_label(label)
@@ -2202,7 +2215,8 @@ class SerialPortApp:
         if getattr(self, "settings_parity_var", None) is not None:
             parity = self.settings_parity_var.get() or None
         if getattr(self, "settings_flow_var", None) is not None:
-            flow_control = self.settings_flow_var.get() or None
+            raw_flow = self.settings_flow_var.get()
+            flow_control = normalize_flow_choice(raw_flow) if raw_flow else None
         identified = None
         if port:
             identified = (getattr(self, "_identified_device_by_port", None) or {}).get(
@@ -2444,7 +2458,9 @@ class SerialPortApp:
         parity_var = tk.StringVar(value=self.settings_parity_var.get())
         data_var = tk.StringVar(value=self.settings_data_var.get())
         stop_var = tk.StringVar(value=self.settings_stop_var.get())
-        flow_var = tk.StringVar(value=self.settings_flow_var.get())
+        flow_var = tk.StringVar(
+            value=format_flow_words(self.settings_flow_var.get())
+        )
         preview_var = tk.StringVar(
             value=self._format_settings_text(
                 data_var.get(), stop_var.get(), parity_var.get(), flow_var.get()
@@ -2491,7 +2507,7 @@ class SerialPortApp:
             self.settings_parity_var.set(parity_var.get())
             self.settings_data_var.set(data_var.get())
             self.settings_stop_var.set(stop_var.get())
-            self.settings_flow_var.set(flow_var.get())
+            self.settings_flow_var.set(normalize_flow_choice(flow_var.get()))
             self._refresh_settings_summary()
             self._mark_port_status_unknown()
             close_dialog()
@@ -2594,7 +2610,10 @@ class SerialPortApp:
         for index, (label, key) in enumerate(SETTINGS_DIALOG_FIELDS):
             row, col = divmod(index, 2)
             padx = (0, UI_GROUP_GAP) if col == 0 else (0, 0)
-            cell = labeled_combo(white, label, vars_by_key[key], choices[key])
+            shown = choices[key]
+            if key == "flow_control":
+                shown = flow_menu_values(shown)
+            cell = labeled_combo(white, label, vars_by_key[key], shown)
             cell.grid(
                 row=row, column=col, sticky="nw", padx=padx, pady=(0, UI_GAP)
             )
