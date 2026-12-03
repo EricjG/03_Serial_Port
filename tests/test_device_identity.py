@@ -840,11 +840,17 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
                 "stopbits": 1,
                 "bytesize": 8,
             },
-            "commands": {
-                "initialize": {"message": "", "pause_ms": 0},
-                "identify": {"message": "I\r", "pause_ms": 0},
+            "sequence": {
+                "power_on": None,
+                "hw_init": None,
+                "identify": {
+                    "steps": [{"send": "I\r", "pause_ms": 0}],
+                    "pass": {"regex": "NOPE"},
+                    "retries": 0,
+                    "on_fail": "stop",
+                },
+                "power_off": None,
             },
-            "response": {"regex": "NOPE"},
         }
         run(None, [any_device])
         self.assertEqual(len(seen), 1)
