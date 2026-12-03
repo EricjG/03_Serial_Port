@@ -101,9 +101,9 @@ _PROBE = textwrap.dedent(
         note(f"off-screen position was restored: {root.geometry()}")
     root.destroy()
 
-    # Stay above any half-laid-out minsize Windows reports on the first window.
-    saved_w = max(int(min_w) + 80, 1100)
-    saved_h = max(int(min_h) + 60, 700)
+    # Above the content minimum, and small enough for a 1024px CI desktop.
+    saved_w = 960
+    saved_h = 640
     settings_path.write_text(
         json.dumps({"width": saved_w, "height": saved_h, "x": 36, "y": 28}),
         encoding="utf-8",
