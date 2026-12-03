@@ -51,17 +51,23 @@ from device_data import (
 )
 from picker_logic import (
     DEFAULT_PARITY,
-    FLOW_XOFF_XON,
+    flow_menu_values,
+    format_flow_words,
+    normalize_flow_choice,
+    serial_flow_kwargs,
     MODE_MANUAL,
     PORT_STATUS_KIND_FAILED,
     PORT_STATUS_KIND_IDENTIFIED,
     PORT_STATUS_KIND_OPENED,
     PORT_STATUS_KIND_SELECTED,
+    PORT_STATUS_NO_PORTS,
     DEVICE_STATUS_UNIDENTIFIED,
     apply_device_pick,
     apply_header_button_click,
+    automated_table_is_empty,
     bottom_port_status_fields_from_device,
     bottom_port_status_fields_from_serial_settings,
+    bottom_port_status_for_visible_rows,
     bottom_port_status_text,
     check_button_char_width,
     count_in_use_ports,
@@ -71,9 +77,11 @@ from picker_logic import (
     in_use_button_text,
     exit_handoff_payload,
     format_baud_label,
+    format_port_display,
     format_serial_frame,
-    format_settings_text,
+    format_settings_words,
     parse_baud,
+    canonical_port_name,
     SETTINGS_DIALOG_FIELDS,
     format_vid_pid,
     format_port_scan_header,
@@ -90,6 +98,8 @@ from picker_logic import (
     port_status_size_samples,
     picker_control_state,
     picker_device_label,
+    port_combo_display,
+    port_combo_values,
     record_identify_failure,
     record_identify_success,
     select_handoff_payload,
@@ -98,6 +108,7 @@ from picker_logic import (
     unique_device_labels,
     visible_tree_rows,
 )
+from tooltips import POPUP_FIELD_TOOLTIPS, bind_tooltip
 
 DEVICES_JSON = "devices.json"
 SERIAL_PORTS_JSON = "serial_ports.json"
@@ -122,14 +133,25 @@ def open_serial_idle_dtr(port, **kwargs):
     Instantiating with a port opens immediately and can glitch DTR low.
     Build closed, set dtr=False, open(), then set dtr=False again. RTS is
     not touched here (existing rtscts / default RTS behavior stays as-is).
+
+    Flow DTR/DSR and Full pass dsrdtr=True. pyserial then owns DTR:
+    POSIX open() already skips its DTR update, and Windows sets
+    DTR_CONTROL_HANDSHAKE. The public dtr setter does not check dsrdtr, so
+    assigning ser.dtr after open forces the pin (TIOCM on POSIX,
+    EscapeCommFunction CLRDTR on Windows) and fights that handshake.
+    Those opens do not assign ser.dtr at all. A later DTR reset pulse is
+    skipped the same way (see run_reset_sequence).
     """
     kwargs = dict(kwargs)
     kwargs.pop("port", None)
+    handshake_dtr = bool(kwargs.get("dsrdtr"))
     ser = serial.Serial(None, **kwargs)
     ser.port = port
-    ser.dtr = DTR_IDLE
+    if not handshake_dtr:
+        ser.dtr = DTR_IDLE
     ser.open()
-    ser.dtr = DTR_IDLE
+    if not handshake_dtr:
+        ser.dtr = DTR_IDLE
     return ser
 
 # Page-3 look (cleaned Serial Port Application UI)
@@ -156,15 +178,15 @@ UI_TITLE_H = 28
 UI_ORANGE_BORDER = 3
 UI_OUTLINE = "#A0A0A0"
 UI_TREE_ROWS = 6
-UI_TREE_MIN_ROWS = 1
+UI_TREE_MIN_ROWS = 2
 UI_TREE_CELL_PAD = 2
-UI_TREE_PORT_SAMPLE = "COM99"
-# Port # sized for COM99 plus the 2px cell padding. Saved width goes to
-# Serial Driver / Connected Device (stretch). The Port dropdown still uses
-# LONGEST_PORT_SAMPLE.
+UI_TREE_PORT_SAMPLE = "COM 99"
+# Port # sized for displayed `COM 99` plus the 2px cell padding. Saved
+# width goes to Serial Driver / Connected Device (stretch). The Port
+# dropdown still uses LONGEST_PORT_SAMPLE (with the display space).
 UI_TREE_COL_WIDTHS = {
     "Status": 80,
-    "Port #": 64,
+    "Port #": 72,
     "ID/Baud": 110,
 }
 APP_DIR = app_dir()
@@ -245,6 +267,192 @@ def _clone_ttk_element(style, dest_name, source_name, themes=_PICKER_COMBOBOX_CL
             if "duplicate" in str(err).lower():
                 return True
     return False
+
+
+def configure_borderless_popup(win, master):
+    """Remove the OS title bar without flashing a decorated frame.
+
+    Withdraw first, then configure, then the caller deiconifies. On Windows,
+    overrideredirect after the window is already mapped paints the title bar
+    for a frame. Transient makes the popup owned by the main window so it
+    does not get its own taskbar button.
+
+    X11 ignores ``-topmost`` once a window is override-redirect, so topmost
+    is applied before overrideredirect there. Windows applies HWND_TOPMOST
+    after the popup is shown (see ``_present_borderless_popup``).
+    """
+    win.withdraw()
+    try:
+        win.transient(master)
+    except tk.TclError:
+        pass
+    if sys.platform != "win32":
+        try:
+            win.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+    win.overrideredirect(True)
+    _windows_popup_owner(win, master)
+
+
+def _windows_popup_owner(win, master):
+    """Owned tool window so a borderless popup has no taskbar button.
+
+    ``transient()`` is the portable owner hint. Override-redirect on Windows
+    can still leave ``WS_EX_APPWINDOW``, which creates a taskbar button.
+    Clearing that bit and setting ``WS_EX_TOOLWINDOW`` while the popup is
+    withdrawn avoids it. No-op off Windows.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+    except ImportError:
+        return
+    try:
+        user32 = ctypes.windll.user32
+        GWL_EXSTYLE = -20
+        GWLP_HWNDPARENT = -8
+        WS_EX_TOOLWINDOW = 0x00000080
+        WS_EX_APPWINDOW = 0x00040000
+        hwnd = user32.GetParent(int(win.winfo_id())) or int(win.winfo_id())
+        owner = user32.GetParent(int(master.winfo_id())) or int(master.winfo_id())
+        if ctypes.sizeof(ctypes.c_void_p) == 8:
+            get_long = user32.GetWindowLongPtrW
+            set_long = user32.SetWindowLongPtrW
+        else:
+            get_long = user32.GetWindowLongW
+            set_long = user32.SetWindowLongW
+        get_long.restype = ctypes.c_void_p
+        get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        set_long.restype = ctypes.c_void_p
+        set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+        if owner:
+            set_long(hwnd, GWLP_HWNDPARENT, owner)
+        style = int(get_long(hwnd, GWL_EXSTYLE) or 0)
+        style = (style & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW
+        set_long(hwnd, GWL_EXSTYLE, style)
+    except (AttributeError, OSError, tk.TclError, TypeError, ValueError):
+        return
+
+
+def popup_screen_origin(master_x, master_y, master_w, master_h, win_w, win_h):
+    """Top-left screen origin that centers win over master."""
+    width = win_w if win_w > 1 else 0
+    height = win_h if win_h > 1 else 0
+    return (
+        int(master_x) + max(0, (int(master_w) - int(width)) // 2),
+        int(master_y) + max(0, (int(master_h) - int(height)) // 2),
+    )
+
+
+def _center_over_master(win, master):
+    """Place a popup over master. Prefer mapped size; fall back to reqwidth."""
+    if win is None or master is None:
+        return
+    try:
+        if not win.winfo_exists() or not master.winfo_exists():
+            return
+        win.update_idletasks()
+        width = win.winfo_width()
+        height = win.winfo_height()
+        if width <= 1:
+            width = win.winfo_reqwidth()
+        if height <= 1:
+            height = win.winfo_reqheight()
+        px, py = popup_screen_origin(
+            master.winfo_rootx(),
+            master.winfo_rooty(),
+            master.winfo_width(),
+            master.winfo_height(),
+            width,
+            height,
+        )
+        win.geometry(f"+{px}+{py}")
+    except tk.TclError:
+        return
+
+
+def _present_borderless_popup(win, master=None):
+    """Map a withdrawn borderless popup, keep it above, and give it focus.
+
+    Overrideredirect windows on Windows often ignore geometry and the first
+    focus call until they are mapped, so position and focus are applied again
+    after ``<Map>``.
+    """
+    win.deiconify()
+    win.lift()
+    try:
+        win.attributes("-topmost", True)
+    except tk.TclError:
+        pass
+    if master is not None:
+        _center_over_master(win, master)
+
+    def _after_map():
+        if not win.winfo_exists():
+            return
+        try:
+            if not int(win.winfo_viewable() or 0):
+                win.after(20, _after_map)
+                return
+            if master is not None:
+                _center_over_master(win, master)
+            win.lift()
+            try:
+                win.grab_set()
+            except tk.TclError:
+                pass
+            win.focus_force()
+            win.focus_set()
+        except tk.TclError:
+            return
+
+    try:
+        win.grab_set()
+    except tk.TclError:
+        pass
+    _after_map()
+    win.after_idle(_after_map)
+    win.bind("<Map>", lambda _event: win.after_idle(_after_map), add="+")
+
+
+def _bind_popup_keys(win, on_return, on_escape):
+    """Enter runs on_return, Esc runs on_escape, including when a child is focused.
+
+    The custom bindtag is first so a class binding cannot swallow the key.
+    The same scripts are also bound on the toplevel (``win.bind``) so the
+    sequences are visible on the popup itself.
+    """
+    tag = f"PopupKeys{id(win)}"
+
+    def _return(_event=None):
+        on_return()
+        return "break"
+
+    def _escape(_event=None):
+        on_escape()
+        return "break"
+
+    win.bind_class(tag, "<Return>", _return)
+    win.bind_class(tag, "<KP_Enter>", _return)
+    win.bind_class(tag, "<Escape>", _escape)
+
+    def _tag(widget):
+        try:
+            tags = widget.bindtags()
+        except tk.TclError:
+            return
+        if tag not in tags:
+            widget.bindtags((tag,) + tags)
+        for child in widget.winfo_children():
+            _tag(child)
+
+    _tag(win)
+    win.bind("<Return>", _return)
+    win.bind("<KP_Enter>", _return)
+    win.bind("<Escape>", _escape)
+    return tag
 
 
 def configure_picker_combobox_style(style, font=None):
@@ -373,6 +581,7 @@ class SerialPortApp:
         self.show_in_use_var = tk.BooleanVar(value=False)
         self.auto_port_scan_var = tk.BooleanVar(value=True)
         self.device_scan_var = tk.BooleanVar(value=False)
+        self._tooltip_widgets = {}
 
         self._build_ui()
         self.root.update_idletasks()
@@ -652,6 +861,47 @@ class SerialPortApp:
         self._refresh_identified_device_message()
         if self._devices_load_error:
             self._set_message_lines(device_text=self._devices_load_error)
+        self._bind_main_tooltips()
+
+    # Attribute on SerialPortApp for each TOOLTIPS key on the main window.
+    _MAIN_TOOLTIP_WIDGETS = (
+        ("in_use_checkbox", "_in_use_checkbox"),
+        ("in_use_button", "_in_use_header_btn"),
+        ("scan_ports_checkbox", "_scan_ports_checkbox"),
+        ("scan_ports_button", "_scan_ports_button"),
+        ("scan_devices_checkbox", "_scan_devices_checkbox"),
+        ("scan_devices_button", "_scan_devices_button"),
+        ("port_list", "tree"),
+        ("port_dropdown", "settings_port_combo"),
+        ("baud_dropdown", "settings_baud_combo"),
+        ("settings_field", "settings_summary"),
+        ("open_button", "open_port_button"),
+        ("device_dropdown", "settings_device_combo"),
+        ("identify_button", "identify_button"),
+        ("port_status", "port_status_entry"),
+        ("device_status", "device_status_entry"),
+        ("select_button", "select_button"),
+        ("exit_button", "exit_button"),
+    )
+    # Same sentence as the value field, so the "Port:" / "Device:" caption also tips.
+    _CAPTION_TOOLTIP_WIDGETS = (
+        ("port_status", "_port_status_caption"),
+        ("device_status", "_device_status_caption"),
+    )
+
+    def _bind_tip(self, key, widget, primary=True):
+        if widget is None:
+            return None
+        tip = bind_tooltip(widget, key)
+        if primary:
+            self._tooltip_widgets[key] = widget
+        return tip
+
+    def _bind_main_tooltips(self):
+        for key, attr in self._MAIN_TOOLTIP_WIDGETS:
+            self._bind_tip(key, getattr(self, attr))
+        for key, attr in self._CAPTION_TOOLTIP_WIDGETS:
+            self._bind_tip(key, getattr(self, attr, None), primary=False)
 
     def _build_status_tree(self, parent):
         """Automated box: title + check-buttons, then column titles and the port list."""
@@ -706,7 +956,8 @@ class SerialPortApp:
         tree_host.configure(height=UI_CONTROL_H * UI_TREE_MIN_ROWS)
         # Host spans the old scrollbar column. Keep the scrollbar inside this
         # propagate-false box so Windows' ~50px scrollbar reqheight cannot
-        # force a second table row at the window minimum.
+        # force another table row at the window minimum. The bar stays packed
+        # for 0, 1, and 2 ports; do not hide it when every entry fits.
         tree_host.grid(row=2, column=0, columnspan=2, sticky="nsew")
         tree_host.pack_propagate(False)
         self.tree = ttk.Treeview(
@@ -725,11 +976,11 @@ class SerialPortApp:
                 stretch=stretch,
             )
         scroll = ttk.Scrollbar(tree_host, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
+        self._tree_scrollbar = scroll
+        self.tree.configure(yscrollcommand=self._tree_yscroll)
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self._tree_host = tree_host
-        self._tree_scrollbar = scroll
 
         self._tree_body_font = self._control_font
         self._tree_header_font = self._label_font
@@ -750,7 +1001,7 @@ class SerialPortApp:
         return font.measure(str(text))
 
     def _apply_tree_column_widths(self):
-        """Fixed Iris widths: Status 80, Port # for COM99, ID/Baud 110; driver fills the rest."""
+        """Fixed Iris widths: Status 80, Port # for COM 99, ID/Baud 110; driver fills the rest."""
         if not getattr(self, "tree", None):
             return
         try:
@@ -783,8 +1034,20 @@ class SerialPortApp:
                 pass
         return UI_CONTROL_H
 
+    def _tree_yscroll(self, first, last):
+        """Drive the list scrollbar and keep it on screen for every port count."""
+        scroll = getattr(self, "_tree_scrollbar", None)
+        if scroll is None:
+            return
+        try:
+            scroll.set(first, last)
+            if not scroll.winfo_ismapped():
+                scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        except tk.TclError:
+            return
+
     def _fit_tree_host(self):
-        """Keep the list viewport at least one data row. Extra height fills here."""
+        """Keep the list viewport at least UI_TREE_MIN_ROWS. Extra height fills here."""
         host = getattr(self, "_tree_host", None)
         if host is None:
             return
@@ -797,6 +1060,7 @@ class SerialPortApp:
             if box is not None:
                 box.rowconfigure(2, minsize=min_h, weight=1)
             self._sync_tree_visible_rows()
+            self._tree_yscroll(*self.tree.yview())
         except tk.TclError:
             pass
 
@@ -829,11 +1093,11 @@ class SerialPortApp:
             return 2
 
     def _one_row_table_height(self):
-        """Viewport height for exactly one Automated table row, plus the outline."""
+        """Viewport height for UI_TREE_MIN_ROWS Automated rows, plus the outline."""
         return self._tree_row_height() * UI_TREE_MIN_ROWS + self._tree_host_outline_px()
 
     def _window_min_height(self):
-        """Full window height when the Automated table shows exactly one row."""
+        """Full window height when the Automated table shows UI_TREE_MIN_ROWS."""
         root = getattr(self, "root", None)
         host = getattr(self, "_tree_host", None)
         if root is None:
@@ -860,7 +1124,7 @@ class SerialPortApp:
         return self._window_min_height() + extra_rows * row_h
 
     def _apply_window_size_policy(self):
-        """Default 6 table rows; min 1 row; no max; extra height goes to the table."""
+        """Default 6 table rows; minimum 2; no max; extra height goes to the table."""
         root = getattr(self, "root", None)
         if root is None:
             return
@@ -979,7 +1243,7 @@ class SerialPortApp:
 
         _place_checkbox()
         self.root.after(1, _place_checkbox)
-        return btn
+        return btn, cb
 
     def _build_status_header(self, parent):
         """Automated title left; checkbox-on-button controls right-aligned, 16px apart."""
@@ -995,7 +1259,7 @@ class SerialPortApp:
         trio = tk.Frame(parent, bg=UI_HEADER)
         # Align with Open/Identify: white-box outline + inner pad.
         trio.pack(side=tk.RIGHT, padx=(0, 1 + UI_PAD))
-        self._in_use_header_btn = self._build_check_button(
+        self._in_use_header_btn, self._in_use_checkbox = self._build_check_button(
             trio,
             in_use_button_text(0),
             self.show_in_use_var,
@@ -1006,7 +1270,7 @@ class SerialPortApp:
             size_label=in_use_button_size_text(),
         )
         self._in_use_header_wrap = self._in_use_header_btn.master
-        self._build_check_button(
+        self._scan_ports_button, self._scan_ports_checkbox = self._build_check_button(
             trio,
             "Scan Ports",
             self.auto_port_scan_var,
@@ -1015,7 +1279,7 @@ class SerialPortApp:
             bg=UI_HEADER,
             padx=(0, UI_GROUP_GAP),
         )
-        self._build_check_button(
+        self._scan_devices_button, self._scan_devices_checkbox = self._build_check_button(
             trio,
             "Scan Devices",
             self.device_scan_var,
@@ -1036,7 +1300,7 @@ class SerialPortApp:
             anchor="w",
         ).pack(anchor="w", pady=(0, UI_GAP))
 
-        self.settings_port_var = tk.StringVar(value=NO_PORTS_LABEL)
+        self.settings_port_var = tk.StringVar(value="")
         self.settings_baud_var = tk.StringVar(value=format_baud_label(115200))
         self.settings_device_var = tk.StringVar(value="")
         self.settings_summary_var = tk.StringVar(value="")
@@ -1054,11 +1318,13 @@ class SerialPortApp:
         port_col = tk.Frame(box1, bg=white)
         port_col.grid(row=0, column=0, sticky="nsew")
         self._field_label(port_col, "Port", white).pack(anchor="w")
-        port_width = self._chars_for_text(LONGEST_PORT_SAMPLE, extra_px=18)
+        port_width = self._chars_for_text(
+            format_port_display(LONGEST_PORT_SAMPLE), extra_px=18
+        )
         port_wrap, self.settings_port_combo = self._outlined_combo(
             port_col,
             self.settings_port_var,
-            [NO_PORTS_LABEL],
+            [],
             port_width,
             editable=True,
         )
@@ -1142,7 +1408,7 @@ class SerialPortApp:
 
     @staticmethod
     def _format_settings_text(data, stop, parity, flow):
-        return format_settings_text(data, stop, parity, flow)
+        return format_settings_words(data, stop, parity, flow)
 
     def _format_settings_summary(self):
         return self._format_settings_text(
@@ -1164,7 +1430,7 @@ class SerialPortApp:
         return max(4, (need + avg - 1) // avg)
 
     def _settings_field_chars(self):
-        """Char width for `8 - N - 1 - N`. Spaces measure thin, so also use len()."""
+        """Char width for `8 - Space - 1 - xON/xOFF`. Spaces measure thin, so also use len()."""
         longest = longest_settings_text()
         return max(len(longest), self._chars_for_text(longest, extra_px=8))
 
@@ -1516,7 +1782,7 @@ class SerialPortApp:
             field.configure(text=text)
 
     def _selected_port(self):
-        port = (self.settings_port_var.get() or "").strip()
+        port = canonical_port_name(self.settings_port_var.get())
         if port in ("", "* All *", NO_PORTS_LABEL):
             return None
         return port
@@ -1528,7 +1794,35 @@ class SerialPortApp:
         return None
 
     def _include_in_use_ports(self):
-        return bool(self.show_in_use_var.get())
+        var = getattr(self, "show_in_use_var", None)
+        if var is None:
+            return False
+        try:
+            return bool(var.get())
+        except (AttributeError, TypeError, tk.TclError):
+            return False
+
+    def _visible_automated_rows(self):
+        """Rows actually shown in the Automated table (filter + extra)."""
+        if not hasattr(self, "port_data"):
+            return None
+        port = None
+        if getattr(self, "settings_port_var", None) is not None:
+            try:
+                port = self._selected_port()
+            except (AttributeError, TypeError, tk.TclError):
+                port = None
+        return visible_tree_rows(
+            self.port_data or (),
+            self._include_in_use_ports(),
+            extra=(port, getattr(self, "_held_port", None)),
+        )
+
+    def _automated_table_is_empty(self):
+        rows = self._visible_automated_rows()
+        if rows is None:
+            return False
+        return automated_table_is_empty(rows)
 
     def _refresh_in_use_button_label(self):
         """Header In Use count comes from the full port list, not visible rows."""
@@ -1583,8 +1877,9 @@ class SerialPortApp:
         if not selection:
             return
         port = selection[0]
-        if self.settings_port_var.get() != port:
-            self.settings_port_var.set(port)
+        display = format_port_display(port)
+        if self.settings_port_var.get() != display:
+            self.settings_port_var.set(display)
         else:
             self._show_bottom_port_status(port)
 
@@ -1618,11 +1913,14 @@ class SerialPortApp:
                 record[key] = fields[key]
         if port:
             self._port_bottom_status_by_port[port] = record
-        self._set_message_lines(
-            port_text=bottom_port_status_text(port, **record) if port else ""
-        )
+        self._show_bottom_port_status(port)
 
     def _show_bottom_port_status(self, port=None):
+        if self._automated_table_is_empty():
+            self._set_message_lines(
+                port_text=bottom_port_status_for_visible_rows((), port)
+            )
+            return
         if port is None:
             port = self._selected_port()
         if not port:
@@ -1694,16 +1992,12 @@ class SerialPortApp:
     def _sync_port_selection_ui(self):
         port = self._selected_port()
         row = self._port_row(port) if port else None
-        visible = dropdown_ports(
-            [(entry[0], entry[1]) for entry in self.port_data],
-            self._include_in_use_ports(),
-            extra=(port, self._held_port),
-        )
+        has_ports = not self._automated_table_is_empty()
         state = picker_control_state(
-            has_ports=bool(visible or port),
-            selected_port=port,
+            has_ports=has_ports,
+            selected_port=port if has_ports else None,
             port_status=row[0] if row else None,
-            held=bool(port and self._held_port == port),
+            held=bool(has_ports and port and getattr(self, "_held_port", None) == port),
         )
         self._show_bottom_port_status(port)
         self._set_combo_enabled(
@@ -1738,15 +2032,14 @@ class SerialPortApp:
             "1.5": serial.STOPBITS_ONE_POINT_FIVE,
             "2": serial.STOPBITS_TWO,
         }
-        return {
+        settings = {
             "baudrate": self._parse_baud(self.settings_baud_var.get()),
             "parity": UI_TO_PARITY.get(self.settings_parity_var.get(), "N"),
             "bytesize": int(float(self.settings_data_var.get() or 8)),
             "stopbits": stop_map.get(stop_text, serial.STOPBITS_ONE),
-            "xonxoff": flow == FLOW_XOFF_XON,
-            "rtscts": flow == "RTS/CTS",
-            "dsrdtr": False,
         }
+        settings.update(serial_flow_kwargs(flow))
+        return settings
 
     def _device_for_label(self, label):
         device = self._device_for_unique_label(label)
@@ -1965,7 +2258,8 @@ class SerialPortApp:
         if getattr(self, "settings_parity_var", None) is not None:
             parity = self.settings_parity_var.get() or None
         if getattr(self, "settings_flow_var", None) is not None:
-            flow_control = self.settings_flow_var.get() or None
+            raw_flow = self.settings_flow_var.get()
+            flow_control = normalize_flow_choice(raw_flow) if raw_flow else None
         identified = None
         if port:
             identified = (getattr(self, "_identified_device_by_port", None) or {}).get(
@@ -2185,22 +2479,31 @@ class SerialPortApp:
 
     def _open_port_settings_dialog(self):
         if self._settings_dialog is not None and self._settings_dialog.winfo_exists():
-            self._settings_dialog.lift()
-            self._settings_dialog.focus_force()
+            win = self._settings_dialog
+            try:
+                win.lift()
+                win.attributes("-topmost", True)
+                win.grab_set()
+                win.focus_force()
+            except tk.TclError:
+                pass
             return
 
         win = tk.Toplevel(self.root)
         self._settings_dialog = win
+        # Withdraw, drop the title bar, then show later. No taskbar button.
+        configure_borderless_popup(win, self.root)
         win.title("Port Settings")
         win.configure(bg=UI_BG)
-        win.transient(self.root)
         win.resizable(False, False)
         self._apply_window_icon(win)
 
         parity_var = tk.StringVar(value=self.settings_parity_var.get())
         data_var = tk.StringVar(value=self.settings_data_var.get())
         stop_var = tk.StringVar(value=self.settings_stop_var.get())
-        flow_var = tk.StringVar(value=self.settings_flow_var.get())
+        flow_var = tk.StringVar(
+            value=format_flow_words(self.settings_flow_var.get())
+        )
         preview_var = tk.StringVar(
             value=self._format_settings_text(
                 data_var.get(), stop_var.get(), parity_var.get(), flow_var.get()
@@ -2219,40 +2522,110 @@ class SerialPortApp:
         for var in (parity_var, data_var, stop_var, flow_var):
             var.trace_add("write", sync_preview)
 
+        keep_above_id = {"id": None}
+
+        def _detach_keep_above():
+            funcid = keep_above_id["id"]
+            keep_above_id["id"] = None
+            if funcid is None:
+                return
+            try:
+                self.root.unbind("<FocusIn>", funcid)
+            except tk.TclError:
+                pass
+
         def close_dialog():
+            if not win.winfo_exists():
+                _detach_keep_above()
+                if self._settings_dialog is win:
+                    self._settings_dialog = None
+                return
             if self._settings_dialog is win:
                 self._settings_dialog = None
             win.destroy()
 
         def on_select():
+            if not win.winfo_exists():
+                return
             self.settings_parity_var.set(parity_var.get())
             self.settings_data_var.set(data_var.get())
             self.settings_stop_var.set(stop_var.get())
-            self.settings_flow_var.set(flow_var.get())
+            self.settings_flow_var.set(normalize_flow_choice(flow_var.get()))
             self._refresh_settings_summary()
             self._mark_port_status_unknown()
             close_dialog()
 
-        win.protocol("WM_DELETE_WINDOW", close_dialog)
+        def _on_destroy(event):
+            # Child teardown also reports Destroy through the toplevel bindtag.
+            if str(getattr(event, "widget", "")) != str(win):
+                return
+            _detach_keep_above()
+            if self._settings_dialog is win:
+                self._settings_dialog = None
 
+        keeping_above = {"on": False}
+
+        def _keep_above(_event=None):
+            # Clicking the main window must not bury the borderless popup.
+            if keeping_above["on"] or not win.winfo_exists():
+                if not win.winfo_exists():
+                    _detach_keep_above()
+                return
+            keeping_above["on"] = True
+            try:
+                try:
+                    focused = win.focus_get()
+                except tk.TclError:
+                    focused = None
+                if focused is not None and "popdown" in str(focused).lower():
+                    try:
+                        win.lift()
+                    except tk.TclError:
+                        pass
+                    return
+                try:
+                    win.lift()
+                    win.attributes("-topmost", True)
+                    win.focus_force()
+                except tk.TclError:
+                    pass
+            finally:
+                keeping_above["on"] = False
+
+        win.protocol("WM_DELETE_WINDOW", close_dialog)
+        win.bind("<Destroy>", _on_destroy, add="+")
+
+        # 1px black edge so the popup reads without an OS frame, then the
+        # same 3px orange frame as the main window.
         shell = tk.Frame(
-            win, bg=UI_ORANGE, padx=UI_ORANGE_BORDER, pady=UI_ORANGE_BORDER
+            win,
+            bg=UI_ORANGE,
+            padx=UI_ORANGE_BORDER,
+            pady=UI_ORANGE_BORDER,
+            highlightthickness=1,
+            highlightbackground="#000000",
+            highlightcolor="#000000",
+            bd=0,
+            takefocus=1,
         )
         shell.pack(fill=tk.BOTH, expand=True)
+        self._settings_dialog_edge = shell
         inner = tk.Frame(shell, bg=UI_BG, padx=UI_PAD, pady=UI_PAD)
         inner.pack(fill=tk.BOTH, expand=True)
 
         blue = self._blue_box(inner)
         blue.pack(fill=tk.BOTH, expand=True)
 
-        tk.Label(
+        popup_title = tk.Label(
             blue,
             text="Port Settings",
             bg=UI_HEADER,
             fg="#000000",
             font=self._font_title,
             anchor="w",
-        ).pack(anchor="w", pady=(0, UI_GAP))
+        )
+        popup_title.pack(anchor="w", pady=(0, UI_GAP))
+        self._bind_tip("popup_title", popup_title)
 
         white = self._white_box(blue)
         white.pack(fill=tk.X)
@@ -2265,11 +2638,11 @@ class SerialPortApp:
         def labeled_combo(parent, label, var, values):
             cell = tk.Frame(parent, bg="#FFFFFF")
             self._field_label(cell, label, "#FFFFFF").pack(anchor="w")
-            wrap, _combo = self._outlined_combo(
+            wrap, combo = self._outlined_combo(
                 cell, var, values, combo_width(values), editable=False
             )
             wrap.pack(anchor="w")
-            return cell
+            return cell, combo
 
         choices = self._settings_choices_for_current_port()
         vars_by_key = {
@@ -2282,11 +2655,15 @@ class SerialPortApp:
         for index, (label, key) in enumerate(SETTINGS_DIALOG_FIELDS):
             row, col = divmod(index, 2)
             padx = (0, UI_GROUP_GAP) if col == 0 else (0, 0)
-            cell = labeled_combo(white, label, vars_by_key[key], choices[key])
+            shown = choices[key]
+            if key == "flow_control":
+                shown = flow_menu_values(shown)
+            cell, combo = labeled_combo(white, label, vars_by_key[key], shown)
             cell.grid(
                 row=row, column=col, sticky="nw", padx=padx, pady=(0, UI_GAP)
             )
             field_cells.append((label, cell))
+            self._bind_tip(POPUP_FIELD_TOOLTIPS[key], combo)
         self._settings_dialog_fields = field_cells
 
         preview_width = self._settings_field_chars()
@@ -2295,33 +2672,33 @@ class SerialPortApp:
         select_row.grid(row=2, column=0, columnspan=2, sticky="ew")
         _, select_btn = self._flat_button(select_row, "Select", command=on_select)
         select_btn.master.pack(side=tk.RIGHT)
-        preview_wrap, _preview = self._outlined_entry(
+        preview_wrap, preview = self._outlined_entry(
             select_row, preview_var, preview_width, bg=UI_GREEN
         )
         preview_wrap.pack(side=tk.LEFT)
+        self._bind_tip("popup_select", select_btn)
+        self._bind_tip("popup_new_settings", preview)
 
         bottom = tk.Frame(blue, bg=UI_HEADER)
         bottom.pack(fill=tk.X, pady=(UI_GAP, 0))
         _, exit_btn = self._flat_button(bottom, "Exit", command=close_dialog)
         exit_btn.master.pack(side=tk.RIGHT)
-        applied_wrap, _applied = self._outlined_entry(
+        applied_wrap, applied = self._outlined_entry(
             bottom, applied_var, preview_width, bg=UI_CURRENT_SETTINGS
         )
         applied_wrap.pack(side=tk.LEFT)
+        self._bind_tip("popup_exit", exit_btn)
+        self._bind_tip("popup_current_settings", applied)
 
-        win.bind("<Return>", lambda _e: on_select())
-        win.bind("<Escape>", lambda _e: close_dialog())
+        _bind_popup_keys(win, on_select, close_dialog)
 
         win.update_idletasks()
-        px = self.root.winfo_rootx() + max(
-            0, (self.root.winfo_width() - win.winfo_width()) // 2
-        )
-        py = self.root.winfo_rooty() + max(
-            0, (self.root.winfo_height() - win.winfo_height()) // 2
-        )
-        win.geometry(f"+{px}+{py}")
-        win.grab_set()
-        win.focus_force()
+        _center_over_master(win, self.root)
+        _present_borderless_popup(win, self.root)
+        try:
+            keep_above_id["id"] = self.root.bind("<FocusIn>", _keep_above, add="+")
+        except tk.TclError:
+            keep_above_id["id"] = None
 
     def _build_bottom_bar(self, parent):
         """Port Status / Device Status inline left; Select then Exit on the right."""
@@ -2336,7 +2713,7 @@ class SerialPortApp:
         parent.columnconfigure(4, weight=0)
         parent.columnconfigure(5, weight=0)
 
-        self.port_status_var = tk.StringVar(value="")
+        self.port_status_var = tk.StringVar(value=PORT_STATUS_NO_PORTS)
         self.device_status_var = tk.StringVar(value=DEVICE_STATUS_UNIDENTIFIED)
         self.port_message_var = self.port_status_var
         self.device_message_var = self.device_status_var
@@ -2354,7 +2731,7 @@ class SerialPortApp:
             widget.grid(row=0, column=column, sticky="nsw", padx=padx)
             return widget
 
-        self._port_status_caption = status_label(0, "Port Status:", (0, UI_GAP))
+        self._port_status_caption = status_label(0, "Port:", (0, UI_GAP))
         port_wrap, self.port_status_entry = self._outlined_status_value(
             parent, self.port_status_var
         )
@@ -2365,7 +2742,7 @@ class SerialPortApp:
             self.port_status_entry, port_status_size_samples()
         )
 
-        self._device_status_caption = status_label(2, "Device Status:", (0, UI_GAP))
+        self._device_status_caption = status_label(2, "Device:", (0, UI_GAP))
         device_wrap, self.device_status_entry = self._outlined_status_value(
             parent, self.device_status_var
         )
@@ -2474,7 +2851,7 @@ class SerialPortApp:
             DEVICES_JSON
         )
         self.serial_ports, self._serial_ports_error = load_serial_ports_file(
-            SERIAL_PORTS_JSON
+            SERIAL_PORTS_JSON, create_if_missing=True
         )
         self.devices_info, self._devices_info_error = load_devices_info_file(
             DEVICES_INFO_JSON
@@ -2536,37 +2913,51 @@ class SerialPortApp:
         self._device_scan_after_port = False
 
     def _refresh_settings_port_list(self):
-        current = (self.settings_port_var.get() or "").strip()
+        current = canonical_port_name(self.settings_port_var.get())
         if current in ("", "* All *", NO_PORTS_LABEL):
             current = None
+        visible_rows = visible_tree_rows(
+            self.port_data,
+            self._include_in_use_ports(),
+            extra=(current, self._held_port),
+        )
         ports = dropdown_ports(
             [(entry[0], entry[1]) for entry in self.port_data],
             self._include_in_use_ports(),
             extra=(current, self._held_port),
         )
-        if not ports:
-            self.settings_port_combo["values"] = [NO_PORTS_LABEL]
-            if self.settings_port_var.get() != NO_PORTS_LABEL:
-                self.settings_port_var.set(NO_PORTS_LABEL)
+        values = port_combo_values(visible_rows, ports)
+        display_values = [format_port_display(port) for port in values]
+        combo = getattr(self, "settings_port_combo", None)
+        if combo is not None:
+            combo["values"] = list(display_values)
+        if not values:
+            display = format_port_display(port_combo_display(values, current))
+            if self.settings_port_var.get() != display:
+                self.settings_port_var.set(display)
             else:
                 self._sync_port_selection_ui()
-            if not self.port_data:
-                self._show_bottom_port_status(None)
-                self._refresh_identified_device_message()
+            self._show_bottom_port_status(None)
+            self._refresh_identified_device_message()
             return
-        self.settings_port_combo["values"] = ports
-        if current in ports:
-            self._sync_port_selection_ui()
+        if current in values:
+            display = format_port_display(current)
+            if self.settings_port_var.get() != display:
+                self.settings_port_var.set(display)
+            else:
+                self._sync_port_selection_ui()
             return
         available = next(
             (
                 entry[1]
                 for entry in self.port_data
-                if entry[0] in ("Available", "Identified", "Open") and entry[1] in ports
+                if entry[0] in ("Available", "Identified", "Open") and entry[1] in values
             ),
             None,
         )
-        self.settings_port_var.set(available or ports[0])
+        self.settings_port_var.set(
+            format_port_display(port_combo_display(values, available))
+        )
 
     def _log(self, msg, *, end="\n"):
         """Blank line, then the message."""
@@ -2737,7 +3128,7 @@ class SerialPortApp:
                 "",
                 tk.END,
                 iid=port,
-                values=(status, port, id_baud, connected),
+                values=(status, format_port_display(port), id_baud, connected),
                 tags=tags,
             )
         self._fit_fixed_tree_columns()
@@ -2937,7 +3328,9 @@ class SerialPortApp:
         self._log(DEVICE_SCANNING)
         try:
             device_definitions, load_error = load_device_file(DEVICES_JSON)
-            serial_ports, uart_error = load_serial_ports_file(SERIAL_PORTS_JSON)
+            serial_ports, uart_error = load_serial_ports_file(
+                SERIAL_PORTS_JSON, create_if_missing=True
+            )
             devices_info, info_error = load_devices_info_file(DEVICES_INFO_JSON)
 
             comports, by_device = self._comports_by_device()

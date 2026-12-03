@@ -178,6 +178,7 @@ class FakeSerial:
     def __init__(self, port=None, **kwargs):
         self.port = port
         self.kwargs = kwargs
+        self.dsrdtr = bool(kwargs.get("dsrdtr", False))
         self.written = []
         self._dtr = True
         self._rts = True
@@ -449,7 +450,16 @@ class RegexAndDeviceColumnTests(unittest.TestCase):
                 "Some other adapter",
                 "0x0000:0x0001",
             ),
-            "Some other adapter",
+            "Unknown Port",
+        )
+        self.assertEqual(
+            app._driver_or_device_column(
+                "Available",
+                None,
+                "no USB IDs",
+                None,
+            ),
+            "Unknown Port",
         )
 
     def test_identified_row_prefers_devices_info_short_description(self):
@@ -1188,6 +1198,161 @@ class OpenPortScanSkipTests(unittest.TestCase):
         self.assertEqual(app.port_data[0][3], "Revision 1.01")
 
 
+class EmptyAutomatedListAppTests(unittest.TestCase):
+    def _combo_store(self):
+        store = {}
+        combo = MagicMock()
+        combo.__setitem__.side_effect = store.__setitem__
+        combo.__getitem__.side_effect = store.__getitem__
+        return combo, store
+
+    def _empty_app(self):
+        app = _bare_app()
+        app.port_data = []
+        app._held_port = None
+        app.show_in_use_var = _Flag(False)
+        app.settings_port_var = MagicMock()
+        app.settings_port_var.get.return_value = ""
+        app.port_status_var = MagicMock()
+        app.device_status_var = MagicMock()
+        app.port_message_var = app.port_status_var
+        app.device_message_var = app.device_status_var
+        app._devices_load_error = None
+        app._device_entries = [("device", {})]
+        app._port_bottom_status_by_port = {}
+        app._identified_device_by_port = {}
+        return app
+
+    def test_empty_refresh_blanks_dropdown_and_status(self):
+        app = self._empty_app()
+        combo, store = self._combo_store()
+        app.settings_port_combo = combo
+        app.settings_port_var.get.return_value = "No Ports Available"
+        app._sync_port_selection_ui = MagicMock()
+        app._refresh_identified_device_message = MagicMock()
+        SerialPortApp._refresh_settings_port_list(app)
+        self.assertEqual(store.get("values"), [])
+        app.settings_port_var.set.assert_called_with("")
+        app.port_status_var.set.assert_called_with("No Ports available")
+
+    def test_non_empty_refresh_keeps_ports_and_first_available(self):
+        app = self._empty_app()
+        combo, store = self._combo_store()
+        app.settings_port_combo = combo
+        app.port_data = [
+            ("Available", "COM4", None, None, "d", None),
+            ("In Use", "COM5", None, None, "d", None),
+        ]
+        app._sync_port_selection_ui = MagicMock()
+        app._refresh_identified_device_message = MagicMock()
+        SerialPortApp._refresh_settings_port_list(app)
+        self.assertEqual(store.get("values"), ["COM 4"])
+        app.settings_port_var.set.assert_called_with("COM 4")
+        self.assertNotIn("No Ports Available", store.get("values"))
+
+    def test_in_use_filter_hiding_all_rows_is_empty(self):
+        app = self._empty_app()
+        combo, store = self._combo_store()
+        app.settings_port_combo = combo
+        app.port_data = [("In Use", "COM5", None, None, "d", None)]
+        app.show_in_use_var = _Flag(False)
+        app._sync_port_selection_ui = MagicMock()
+        app._refresh_identified_device_message = MagicMock()
+        SerialPortApp._refresh_settings_port_list(app)
+        self.assertEqual(store.get("values"), [])
+        app.settings_port_var.set.assert_not_called()
+        app.port_status_var.set.assert_called_with("No Ports available")
+
+        app.show_in_use_var = _Flag(True)
+        SerialPortApp._refresh_settings_port_list(app)
+        self.assertEqual(store.get("values"), ["COM 5"])
+        app.settings_port_var.set.assert_called_with("COM 5")
+
+    def test_show_status_empty_vs_non_empty(self):
+        app = self._empty_app()
+        SerialPortApp._show_bottom_port_status(app, "COM8")
+        app.port_status_var.set.assert_called_with("No Ports available")
+        app.port_data = [("Available", "COM8", None, None, "d", None)]
+        SerialPortApp._show_bottom_port_status(app, "COM8")
+        app.port_status_var.set.assert_called_with("COM 8")
+
+    def test_held_port_missing_from_table_still_empty_final_state(self):
+        app = self._empty_app()
+        combo, store = self._combo_store()
+        app.settings_port_combo = combo
+        app._held_port = "COM4"
+        app.settings_port_var.get.return_value = "COM4"
+        app.port_data = []
+        app._sync_port_selection_ui = MagicMock()
+        app._refresh_identified_device_message = MagicMock()
+        SerialPortApp._refresh_settings_port_list(app)
+        self.assertEqual(store.get("values"), [])
+        app.settings_port_var.set.assert_called_with("")
+        app.port_status_var.set.assert_called_with("No Ports available")
+
+    def test_sync_disables_open_and_select_when_empty(self):
+        app = self._empty_app()
+        app.open_port_button = MagicMock()
+        app.select_button = MagicMock()
+        app.settings_port_combo = MagicMock()
+        app.settings_baud_combo = MagicMock()
+        app.settings_summary = MagicMock()
+        app.settings_device_combo = MagicMock()
+        app.identify_button = MagicMock()
+        app.tree = None
+        app._refresh_baud_dropdown = MagicMock()
+        app._refresh_identified_device_message = MagicMock()
+        app._set_combo_enabled = MagicMock()
+        app._set_button_enabled = MagicMock()
+        app._highlight_tree_port = MagicMock()
+        SerialPortApp._sync_port_selection_ui(app)
+        open_calls = [
+            call
+            for call in app._set_button_enabled.call_args_list
+            if call.args and call.args[0] is app.open_port_button
+        ]
+        select_calls = [
+            call
+            for call in app._set_button_enabled.call_args_list
+            if call.args and call.args[0] is app.select_button
+        ]
+        self.assertTrue(open_calls)
+        self.assertFalse(open_calls[-1].args[1])
+        self.assertTrue(select_calls)
+        self.assertFalse(select_calls[-1].args[1])
+
+    def test_sync_reenables_open_and_select_when_ports_return(self):
+        app = self._empty_app()
+        app.port_data = [("Available", "COM4", None, None, "d", None)]
+        app.settings_port_var.get.return_value = "COM4"
+        app.open_port_button = MagicMock()
+        app.select_button = MagicMock()
+        app.settings_port_combo = MagicMock()
+        app.settings_baud_combo = MagicMock()
+        app.settings_summary = MagicMock()
+        app.settings_device_combo = MagicMock()
+        app.identify_button = MagicMock()
+        app.tree = None
+        app._refresh_baud_dropdown = MagicMock()
+        app._refresh_identified_device_message = MagicMock()
+        app._set_combo_enabled = MagicMock()
+        app._set_button_enabled = MagicMock()
+        app._highlight_tree_port = MagicMock()
+        SerialPortApp._sync_port_selection_ui(app)
+        open_calls = [
+            call
+            for call in app._set_button_enabled.call_args_list
+            if call.args and call.args[0] is app.open_port_button
+        ]
+        select_calls = [
+            call
+            for call in app._set_button_enabled.call_args_list
+            if call.args and call.args[0] is app.select_button
+        ]
+        self.assertTrue(open_calls[-1].args[1])
+        self.assertTrue(select_calls[-1].args[1])
+
+
 def _standard_baud_labels():
     return [
         SerialPortApp.format_baud(baud) or str(baud)
@@ -1399,8 +1564,8 @@ class DevicePickAndHandoffTests(unittest.TestCase):
         app.device_message_var = app.device_status_var
 
         app._store_bottom_port_status("COM8")
-        app.port_status_var.set.assert_called_with("COM8")
-        self.assertEqual(bottom_port_status_text("COM8", "selected"), "COM8")
+        app.port_status_var.set.assert_called_with("COM 8")
+        self.assertEqual(bottom_port_status_text("COM8", "selected"), "COM 8")
 
         app._store_bottom_port_status(
             "COM8",
@@ -1410,9 +1575,9 @@ class DevicePickAndHandoffTests(unittest.TestCase):
             parity="N",
             stop_bits=1,
         )
-        app.port_status_var.set.assert_called_with("COM8   115,200   8 - N - 1 - N")
+        app.port_status_var.set.assert_called_with("COM 8   115,200   8 - N - 1 - N")
         app._show_bottom_port_status("COM8")
-        app.port_status_var.set.assert_called_with("COM8   115,200   8 - N - 1 - N")
+        app.port_status_var.set.assert_called_with("COM 8   115,200   8 - N - 1 - N")
 
         app._store_bottom_port_status(
             "COM8",
@@ -1422,14 +1587,14 @@ class DevicePickAndHandoffTests(unittest.TestCase):
             parity="N",
             stop_bits=1,
         )
-        app.port_status_var.set.assert_called_with("COM8   460,800   8 - N - 1 - N")
+        app.port_status_var.set.assert_called_with("COM 8   460,800   8 - N - 1 - N")
 
         app._store_bottom_port_status("COM8", "failed")
-        app.port_status_var.set.assert_called_with("COM8 - Failed to open")
+        app.port_status_var.set.assert_called_with("COM 8 - Failed to open")
 
         app._store_bottom_port_status("COM256", "failed")
-        app.port_status_var.set.assert_called_with("COM256 - Failed to open")
-        self.assertIn("COM256 - Failed to open", port_status_size_samples())
+        app.port_status_var.set.assert_called_with("COM 256 - Failed to open")
+        self.assertIn("COM 256 - Failed to open", port_status_size_samples())
 
     def test_manual_device_pick_does_not_apply_port_settings(self):
         app = _bare_app()
@@ -1557,6 +1722,9 @@ class DevicePickAndHandoffTests(unittest.TestCase):
             },
         )
         self.assertEqual(payload["port"], "COM3")
+        app.settings_port_var.get.return_value = "COM 3"
+        self.assertEqual(app._select_handoff_payload()["port"], "COM3")
+        self.assertEqual(SerialPortApp._selected_port(app), "COM3")
         self.assertEqual(payload["baud"], 115200)
         self.assertEqual(payload["data_bits"], 8)
         self.assertEqual(payload["stop_bits"], 1)
@@ -1926,6 +2094,69 @@ class DeviceEditorLoadTests(unittest.TestCase):
             loaded,
             [{"vid": "0x0403", "pid": "0x6001"}, {"vid": "0x10C4"}],
         )
+
+    def test_editor_save_round_trips_flow_control(self):
+        folder = Path(tempfile.mkdtemp())
+        path = folder / "devices.json"
+        try:
+            path.write_text(
+                json.dumps(
+                    {
+                        "devices": [
+                            {
+                                "manufacturer": "A",
+                                "model": "DtrBox",
+                                "serial_parameters": {"flow_control": "DTR/DSR"},
+                            },
+                            {
+                                "manufacturer": "A",
+                                "model": "FullBox",
+                                "serial_parameters": {"flow_control": "Full"},
+                            },
+                            {
+                                "manufacturer": "A",
+                                "model": "XonBox",
+                                "serial_parameters": {"flow_control": "xOff/xOn"},
+                            },
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            editor = self._editor(str(path))
+            editor.devices = editor.load_devices()
+            by_model = {item["model"]: item for item in editor.devices}
+            self.assertEqual(
+                by_model["DtrBox"]["serial_parameters"]["flow_control"],
+                "DTR/DSR",
+            )
+            self.assertEqual(
+                by_model["FullBox"]["serial_parameters"]["flow_control"],
+                "Full",
+            )
+            self.assertEqual(
+                by_model["XonBox"]["serial_parameters"]["flow_control"],
+                "xOff/xOn",
+            )
+            editor.save_devices()
+            again = json.loads(path.read_text(encoding="utf-8"))
+            saved = {item["model"]: item for item in again["devices"]}
+            self.assertEqual(
+                saved["DtrBox"]["serial_parameters"]["flow_control"],
+                "DTR/DSR",
+            )
+            self.assertEqual(
+                saved["FullBox"]["serial_parameters"]["flow_control"],
+                "Full",
+            )
+            self.assertEqual(
+                saved["XonBox"]["serial_parameters"]["flow_control"],
+                "xOff/xOn",
+            )
+        finally:
+            if path.exists():
+                path.unlink()
+            folder.rmdir()
 
 
 def _header_app(*, in_use=False, scan_ports=False, scan_devices=False):

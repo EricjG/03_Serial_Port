@@ -1,4 +1,4 @@
-"""Live Tk: Baud 1.5x vs Port trade, Settings 8 - N - 1 - N, dialog order."""
+"""Live Tk: Baud 1.5x vs Port trade, Settings 8 - None - 1 - None, dialog order."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ _PROBE = textwrap.dedent(
     import tkinter as tk
     from picker_logic import (
         SETTINGS_DIALOG_FIELDS,
-        format_settings_text,
+        format_settings_words,
         longest_settings_text,
     )
     from serial_port_app import (
@@ -57,8 +57,8 @@ _PROBE = textwrap.dedent(
         failures.append(f"Port did not shrink: {port_w} >= base {base_port}")
 
     summary = app.settings_summary_var.get()
-    if summary != "8 - N - 1 - N":
-        failures.append(f"Settings default {summary!r} != '8 - N - 1 - N'")
+    if summary != "8 - None - 1 - None":
+        failures.append(f"Settings default {summary!r} != '8 - None - 1 - None'")
     longest = longest_settings_text()
     field = app.settings_summary
     probe = tk.Entry(
@@ -96,10 +96,10 @@ _PROBE = textwrap.dedent(
                 f"{label} at grid ({got_row},{got_col}), want ({row},{col})"
             )
     preview = getattr(app, "_settings_preview_var", None)
-    if preview is None or preview.get() != "8 - N - 1 - N":
+    if preview is None or preview.get() != "8 - None - 1 - None":
         failures.append(
             f"dialog preview {None if preview is None else preview.get()!r} "
-            "!= '8 - N - 1 - N'"
+            "!= '8 - None - 1 - None'"
         )
     if preview is not None:
         import tkinter.ttk as ttk
@@ -123,12 +123,12 @@ _PROBE = textwrap.dedent(
         else:
             parity_combo.set("Even")
             win.update_idletasks()
-            want_preview = format_settings_text("8", "1", "Even", "None")
+            want_preview = format_settings_words("8", "1", "Even", "None")
             if preview.get() != want_preview:
                 failures.append(
                     f"live preview after Even {preview.get()!r} != {want_preview!r}"
                 )
-            if want_preview != "8 - E - 1 - N":
+            if want_preview != "8 - Even - 1 - None":
                 failures.append(f"helper produced {want_preview!r}")
     win.destroy()
     root.destroy()

@@ -14,13 +14,19 @@ DATA_BITS_CHOICES = ("8", "7", "6", "5")
 STOP_BITS_CHOICES = ("1", "2")
 PARITY_CHOICES = ("None", "Odd", "Even", "Mark", "Space")
 FLOW_XOFF_XON = "xOff/xOn"
-FLOW_CHOICES = ("None", "RTS/CTS", FLOW_XOFF_XON)
+FLOW_DTR_DSR = "DTR/DSR"
+FLOW_FULL = "Full"
+# Stored choice order. xON/xOFF stays the existing token xOff/xOn; the
+# combobox and settings words show FLOW_DISPLAY_XON_XOFF instead.
+FLOW_CHOICES = ("None", "RTS/CTS", FLOW_DTR_DSR, FLOW_XOFF_XON, FLOW_FULL)
+FLOW_DISPLAY_XON_XOFF = "xON/xOFF"
 FLOW_ALIASES = {
     "XON/XOFF": FLOW_XOFF_XON,
     "XOFF/XON": FLOW_XOFF_XON,
     "XOff/xOn": FLOW_XOFF_XON,
     "xon/xoff": FLOW_XOFF_XON,
     "xoff/xon": FLOW_XOFF_XON,
+    FLOW_DISPLAY_XON_XOFF: FLOW_XOFF_XON,
 }
 PARITY_LABELS = {
     "N": "None",
@@ -49,19 +55,27 @@ SETTINGS_DIALOG_FIELDS = (
 )
 FLOW_SUMMARY_NONE = "No Flow"
 FLOW_SUMMARY_XON_XOFF = "XON/XOFF"
+FLOW_SUMMARY_DTR_DSR = "DTR/DSR"
+FLOW_SUMMARY_FULL = "Full"
 _FLOW_SUMMARY_LABELS = {
     "None": FLOW_SUMMARY_NONE,
     "NO FLOW": FLOW_SUMMARY_NONE,
     FLOW_SUMMARY_NONE: FLOW_SUMMARY_NONE,
     "RTS/CTS": "RTS/CTS",
+    FLOW_DTR_DSR: FLOW_SUMMARY_DTR_DSR,
+    "DTR/DSR": FLOW_SUMMARY_DTR_DSR,
+    FLOW_FULL: FLOW_SUMMARY_FULL,
+    "FULL": FLOW_SUMMARY_FULL,
     FLOW_XOFF_XON: FLOW_SUMMARY_XON_XOFF,
     "XON/XOFF": FLOW_SUMMARY_XON_XOFF,
     "XOFF/XON": FLOW_SUMMARY_XON_XOFF,
 }
-# Single-letter flow for Settings / Port Status: N none, R RTS/CTS, X XON/XOFF.
+# Single-letter flow for Port Status: N none, R RTS/CTS, D DTR/DSR, X XON/XOFF, F Full.
 FLOW_LETTER_NONE = "N"
 FLOW_LETTER_RTS_CTS = "R"
+FLOW_LETTER_DTR_DSR = "D"
 FLOW_LETTER_XON_XOFF = "X"
+FLOW_LETTER_FULL = "F"
 _FLOW_LETTER = {
     "None": FLOW_LETTER_NONE,
     "NONE": FLOW_LETTER_NONE,
@@ -70,16 +84,25 @@ _FLOW_LETTER = {
     FLOW_SUMMARY_NONE: FLOW_LETTER_NONE,
     "RTS/CTS": FLOW_LETTER_RTS_CTS,
     "R": FLOW_LETTER_RTS_CTS,
+    FLOW_DTR_DSR: FLOW_LETTER_DTR_DSR,
+    "DTR/DSR": FLOW_LETTER_DTR_DSR,
+    "D": FLOW_LETTER_DTR_DSR,
     FLOW_XOFF_XON: FLOW_LETTER_XON_XOFF,
     "XON/XOFF": FLOW_LETTER_XON_XOFF,
     "XOFF/XON": FLOW_LETTER_XON_XOFF,
     "X": FLOW_LETTER_XON_XOFF,
+    FLOW_FULL: FLOW_LETTER_FULL,
+    "FULL": FLOW_LETTER_FULL,
+    "F": FLOW_LETTER_FULL,
 }
 
 PORT_STATUS_CLOSED = "Closed"
 PORT_STATUS_OPENED = "Opened"
 PORT_STATUS_FAILED = "Failed"
 PORT_STATUS_UNKNOWN = "Unknown"
+# Bottom Port Status while the Automated table has no shown rows.
+# Capitalization is Eric's: Ports capital, available lowercase.
+PORT_STATUS_NO_PORTS = "No Ports available"
 
 DEVICE_STATUS_UNIDENTIFIED = "Nothing Identified"
 DEVICE_STATUS_IDENTIFIED = "Identified"
@@ -156,7 +179,7 @@ def unique_labeled_items(items, label_of):
 
 
 def format_flow_summary(flow):
-    """Long flow names: No Flow, RTS/CTS, XON/XOFF."""
+    """Long flow names: No Flow, RTS/CTS, DTR/DSR, XON/XOFF, Full."""
     text = "" if flow is None else str(flow).strip()
     if not text:
         return FLOW_SUMMARY_NONE
@@ -170,7 +193,7 @@ def format_flow_summary(flow):
 
 
 def format_flow_letter(flow):
-    """Single-letter flow: N none, R RTS/CTS, X XON/XOFF."""
+    """Single-letter flow: N none, R RTS/CTS, D DTR/DSR, X XON/XOFF, F Full."""
     text = "" if flow is None else str(flow).strip()
     if not text:
         return FLOW_LETTER_NONE
@@ -181,6 +204,29 @@ def format_flow_letter(flow):
     if alias:
         return _FLOW_LETTER.get(alias, FLOW_LETTER_XON_XOFF)
     return FLOW_LETTER_NONE
+
+
+def format_flow_words(flow):
+    """Settings-field / combobox flow: None, RTS/CTS, DTR/DSR, xON/xOFF, Full."""
+    letter = format_flow_letter(flow)
+    if letter == FLOW_LETTER_RTS_CTS:
+        return "RTS/CTS"
+    if letter == FLOW_LETTER_DTR_DSR:
+        return FLOW_DTR_DSR
+    if letter == FLOW_LETTER_XON_XOFF:
+        return FLOW_DISPLAY_XON_XOFF
+    if letter == FLOW_LETTER_FULL:
+        return FLOW_FULL
+    return "None"
+
+
+def flow_menu_values(choices=None):
+    """Flow combobox labels, same order as the stored choices.
+
+    xOff/xOn is shown as xON/xOFF. The stored token stays xOff/xOn.
+    """
+    source = FLOW_CHOICES if choices is None else choices
+    return tuple(format_flow_words(item) for item in source)
 
 
 def join_setting_parts(*parts):
@@ -213,9 +259,18 @@ def serial_frame_parts(data_bits=8, parity="N", stop_bits=1):
 
 
 def format_settings_text(data, stop, parity, flow):
-    """Settings line: `8 - N - 1 - N` (data - parity - stop - flow)."""
+    """Port Status settings: `8 - N - 1 - N` (data - parity - stop - flow)."""
     size_text, letter, stop_text = serial_frame_parts(data, parity, stop)
     return join_setting_parts(size_text, letter, stop_text, format_flow_letter(flow))
+
+
+def format_settings_words(data, stop, parity, flow):
+    """Settings field / dialog: `8 - None - 1 - None` (data - parity - stop - flow)."""
+    size_text, _letter, stop_text = serial_frame_parts(data, parity, stop)
+    parity_word = _parity_choice_label(parity) or "None"
+    return join_setting_parts(
+        size_text, parity_word, stop_text, format_flow_words(flow)
+    )
 
 
 MODE_MANUAL = "manual"
@@ -381,17 +436,23 @@ def ui_settings_from_device(device):
     }
 
 
+def _match_flow_choice(text):
+    """Stored flow choice for text, or None when it is not a known choice."""
+    if text in FLOW_CHOICES:
+        return text
+    folded = text.casefold()
+    for choice in FLOW_CHOICES:
+        if str(choice).casefold() == folded:
+            return choice
+    return FLOW_ALIASES.get(text) or FLOW_ALIASES.get(text.upper())
+
+
 def normalize_flow_choice(flow):
-    """Map old/alias spellings onto the slide-3 Flow list."""
+    """Map old/alias spellings onto the Flow list. Unknown → None."""
     text = "" if flow is None else str(flow).strip()
     if not text:
         return "None"
-    if text in FLOW_CHOICES:
-        return text
-    mapped = FLOW_ALIASES.get(text) or FLOW_ALIASES.get(text.upper())
-    if mapped:
-        return mapped
-    return "None"
+    return _match_flow_choice(text) or "None"
 
 
 def _data_bits_choice_label(value):
@@ -425,9 +486,7 @@ def _flow_choice_label(value):
     text = "" if value is None else str(value).strip()
     if not text:
         return None
-    if text in FLOW_CHOICES:
-        return text
-    return FLOW_ALIASES.get(text) or FLOW_ALIASES.get(text.upper())
+    return _match_flow_choice(text)
 
 
 def _choice_labels(value, label_of):
@@ -445,37 +504,59 @@ def _choice_labels(value, label_of):
     return labels or None
 
 
+def _uart_ic_is_unknown_port(ic):
+    """True for the serial_ports.json 0x0000:0x0000 Unknown Port entry."""
+    if not isinstance(ic, dict):
+        return False
+    vid = _as_int(ic.get("vid"))
+    if vid != 0:
+        return False
+    pid_raw = ic.get("pid")
+    if pid_raw in (None, ""):
+        return True
+    return _as_int(pid_raw) == 0
+
+
+def _settings_choices_from_params(params):
+    params = params or {}
+    data = _choice_labels(
+        params.get("data_bits", params.get("bytesize")),
+        _data_bits_choice_label,
+    )
+    stop = _choice_labels(
+        params.get("stop_bits", params.get("stopbits")),
+        _stop_bits_choice_label,
+    )
+    parity = _choice_labels(params.get("parity"), _parity_choice_label)
+    flow = _choice_labels(
+        params.get("flow_control", params.get("flow")),
+        _flow_choice_label,
+    )
+    if data or stop or parity or flow:
+        return {
+            "data_bits": tuple(data) if data else DATA_BITS_CHOICES,
+            "stop_bits": tuple(stop) if stop else STOP_BITS_CHOICES,
+            "parity": tuple(parity) if parity else PARITY_CHOICES,
+            "flow_control": tuple(flow) if flow else FLOW_CHOICES,
+        }
+    return None
+
+
 def settings_choices_for_picker(device=None, uart_ic=None):
     """Settings dialog Data/Stop/Parity/Flow lists.
 
-    Unknown port (no serial_ports.json VID:PID match) and no identified device
-    use the UI-slide lists. A device's own serial_parameters win when a
-    device is identified. Chip catalog lists do not replace the slide lists
-    when no device is identified.
+    An identified device's serial_parameters win. An unknown port (no
+    VID:PID match) uses the Unknown Port catalog entry. Matched chips do
+    not replace the slide lists when no device is identified.
     """
-    _ = uart_ic
     if device:
-        params = device.get("serial_parameters") or {}
-        data = _choice_labels(
-            params.get("data_bits", params.get("bytesize")),
-            _data_bits_choice_label,
-        )
-        stop = _choice_labels(
-            params.get("stop_bits", params.get("stopbits")),
-            _stop_bits_choice_label,
-        )
-        parity = _choice_labels(params.get("parity"), _parity_choice_label)
-        flow = _choice_labels(
-            params.get("flow_control", params.get("flow")),
-            _flow_choice_label,
-        )
-        if data or stop or parity or flow:
-            return {
-                "data_bits": tuple(data) if data else DATA_BITS_CHOICES,
-                "stop_bits": tuple(stop) if stop else STOP_BITS_CHOICES,
-                "parity": tuple(parity) if parity else PARITY_CHOICES,
-                "flow_control": tuple(flow) if flow else FLOW_CHOICES,
-            }
+        choices = _settings_choices_from_params(device.get("serial_parameters") or {})
+        if choices:
+            return choices
+    if _uart_ic_is_unknown_port(uart_ic):
+        choices = _settings_choices_from_params((uart_ic or {}).get("serial_parameters"))
+        if choices:
+            return choices
     return dict(STANDARD_SETTINGS_CHOICES)
 
 
@@ -485,12 +566,12 @@ def longest_settings_text(
     parity_choices=PARITY_CHOICES,
     flow_choices=FLOW_CHOICES,
 ):
-    """Longest `8 - N - 1 - N` string from the legal lists."""
+    """Longest `8 - Space - 2 - xON/xOFF` string from the legal lists."""
     longest = ""
     for data, stop, parity, flow in product(
         data_choices, stop_choices, parity_choices, flow_choices
     ):
-        text = format_settings_text(data, stop, parity, flow)
+        text = format_settings_words(data, stop, parity, flow)
         if len(text) > len(longest):
             longest = text
     return longest
@@ -556,6 +637,26 @@ def natural_port_sort_key(name):
         else:
             key.append((0, part.lower()))
     return tuple(key)
+
+
+_PORT_LETTER_DIGIT = re.compile(r"([A-Za-z])(\d)")
+_PORT_LETTER_SPACE_DIGIT = re.compile(r"([A-Za-z]) +(\d)")
+
+
+def format_port_display(name):
+    """Show OS names with a space between letters and digits: COM4 → COM 4."""
+    text = "" if name is None else str(name).strip()
+    if not text:
+        return ""
+    return _PORT_LETTER_DIGIT.sub(r"\1 \2", text)
+
+
+def canonical_port_name(name):
+    """Undo format_port_display: 'COM 4' → 'COM4'. Already-canonical names stay."""
+    text = "" if name is None else str(name).strip()
+    if not text:
+        return ""
+    return _PORT_LETTER_SPACE_DIGIT.sub(r"\1\2", text)
 
 
 def open_button_text(port, kind):
@@ -667,12 +768,38 @@ def normalize_bottom_port_status_kind(kind):
     return _BOTTOM_PORT_STATUS_KIND_ALIASES.get(text.lower(), PORT_STATUS_KIND_SELECTED)
 
 
+def serial_flow_kwargs(flow):
+    """UI flow choice → pyserial rtscts / dsrdtr / xonxoff.
+
+    None clears all three. RTS/CTS sets rtscts. DTR/DSR sets dsrdtr.
+    xON/xOFF (stored xOff/xOn, plus the old aliases) sets xonxoff.
+    Full sets rtscts and dsrdtr together and leaves xonxoff off.
+    """
+    choice = normalize_flow_choice(flow)
+    return {
+        "rtscts": choice in ("RTS/CTS", FLOW_FULL),
+        "dsrdtr": choice in (FLOW_DTR_DSR, FLOW_FULL),
+        "xonxoff": choice == FLOW_XOFF_XON,
+    }
+
+
 def flow_choice_from_serial_flags(settings=None):
-    """pyserial rtscts/xonxoff flags → UI flow choice."""
+    """pyserial rtscts/dsrdtr/xonxoff flags → stored UI flow choice.
+
+    rtscts and dsrdtr together are Full. A single hardware flag wins over
+    xonxoff, matching the old rtscts-before-xonxoff order.
+    """
     settings = settings or {}
-    if settings.get("rtscts"):
+    rtscts = bool(settings.get("rtscts"))
+    dsrdtr = bool(settings.get("dsrdtr"))
+    xonxoff = bool(settings.get("xonxoff"))
+    if rtscts and dsrdtr:
+        return FLOW_FULL
+    if rtscts:
         return "RTS/CTS"
-    if settings.get("xonxoff"):
+    if dsrdtr:
+        return FLOW_DTR_DSR
+    if xonxoff:
         return FLOW_XOFF_XON
     return "None"
 
@@ -713,12 +840,13 @@ def bottom_port_status_text(
 ):
     """Bottom Port Status. One helper for click / identify / open / fail.
 
-    Click or select: `COM8`. Identified or opened: `COM8   115,200   8 - N - 1 - N`.
-    Open failed: `COM8 - Failed to open`.
+    Click or select: `COM 8`. Identified or opened: `COM 8   115,200   8 - N - 1 - N`.
+    Open failed: `COM 8 - Failed to open`. Port Status still uses letter settings.
     """
     name = "" if port is None else str(port).strip()
-    if not name or name == "No Ports Available":
+    if not name or name in ("No Ports Available", PORT_STATUS_NO_PORTS):
         return ""
+    name = format_port_display(name)
     kind = normalize_bottom_port_status_kind(kind)
     if kind == PORT_STATUS_KIND_FAILED:
         return join_setting_parts(name, "Failed to open")
@@ -792,16 +920,16 @@ def port_status_size_samples(*extra):
             stop_bits=2,
             flow_control="XON/XOFF",
         ),
-        "COM8",
-        "COM8 - Failed to open",
-        "COM8   115,200   8 - N - 1 - N",
-        "COM8   460,800   8 - N - 1 - N",
-        "COM8   9,600   8 - N - 1 - N",
-        "COM8   300   8 - N - 1 - N",
-        "COM8   1,200   8 - N - 1 - N",
-        "COM8   19,200   8 - N - 1 - N",
-        "COM8   921,600   8 - N - 1 - N",
-        "COM256   1,000,000   8 - S - 2 - X",
+        "COM 8",
+        "COM 8 - Failed to open",
+        "COM 8   115,200   8 - N - 1 - N",
+        "COM 8   460,800   8 - N - 1 - N",
+        "COM 8   9,600   8 - N - 1 - N",
+        "COM 8   300   8 - N - 1 - N",
+        "COM 8   1,200   8 - N - 1 - N",
+        "COM 8   19,200   8 - N - 1 - N",
+        "COM 8   921,600   8 - N - 1 - N",
+        "COM 256   1,000,000   8 - S - 2 - X",
     )
     catalog = []
     for item in extra:
@@ -811,7 +939,7 @@ def port_status_size_samples(*extra):
             catalog.extend(str(text) for text in item if text)
         else:
             catalog.append(str(item))
-    return _unique_texts(built, catalog)
+    return _unique_texts(built, (PORT_STATUS_NO_PORTS,), catalog)
 
 
 def device_status_size_samples(*extra):
@@ -1109,6 +1237,59 @@ def visible_tree_rows(rows, include_in_use, extra=()):
         visible.append(row)
     visible.sort(key=lambda row: (STATUS_RANK.get(row[0], 9), natural_port_sort_key(row[1])))
     return visible
+
+
+def automated_table_is_empty(visible_rows):
+    """True when the Automated table has no shown rows (including filter-hidden)."""
+    return not bool(visible_rows)
+
+
+def port_combo_values(visible_rows, ports=()):
+    """Manually Port dropdown entries.
+
+    Empty Automated table → no entries and no placeholder label. Otherwise the
+    usual dropdown_ports list.
+    """
+    if automated_table_is_empty(visible_rows):
+        return ()
+    return tuple(port for port in (ports or ()) if port)
+
+
+def port_combo_display(values, current=None):
+    """Displayed Port combo text. Blank when there are no entries."""
+    values = tuple(port for port in (values or ()) if port)
+    if not values:
+        return ""
+    text = "" if current is None else str(current).strip()
+    if text and text in values:
+        return text
+    return values[0]
+
+
+def bottom_port_status_for_visible_rows(
+    visible_rows,
+    port=None,
+    kind=PORT_STATUS_KIND_SELECTED,
+    baud=None,
+    data_bits=8,
+    parity="N",
+    stop_bits=1,
+    flow_control=None,
+    **fields,
+):
+    """Bottom Port Status. Empty Automated table → 'No Ports available'."""
+    if automated_table_is_empty(visible_rows):
+        return PORT_STATUS_NO_PORTS
+    return bottom_port_status_text(
+        port,
+        kind,
+        baud=baud,
+        data_bits=data_bits,
+        parity=parity,
+        stop_bits=stop_bits,
+        flow_control=flow_control,
+        **fields,
+    )
 
 
 def picker_control_state(has_ports, selected_port=None, port_status=None, held=False):

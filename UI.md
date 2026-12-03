@@ -1,6 +1,6 @@
 # Serial Port Application UI
 
-Version: 3.18 — Timed initialize.steps + optional wait_for_regex; MB607 enter-command-mode sequence (Nov 28, 2026).
+Version: 3.22 — Flow adds DTR/DSR and Full (Dec 1, 2026).
 
 ## Colors
 - Window / panels: `#FFFFFF` (white)
@@ -22,6 +22,12 @@ Version: 3.18 — Timed initialize.steps + optional wait_for_regex; MB607 enter-
 - Every entry, combobox, read-only field, and button is 24px high
 - Action buttons (Open, Identify, Select, Exit, dialog Select/Exit) are 96px wide, centered text, flat
 
+## Tooltips
+- Hover text for the main window and the Port Settings popup is the `TOOLTIPS` dictionary in `tooltips.py`. Widget code does not contain the tip sentences.
+- A tip opens after about 500 ms, just below and to the right of the pointer, on a pale-yellow `#FFFFE1` window. It closes when the pointer leaves, a mouse button is pressed, or the control is destroyed.
+- Disabled controls do not show a tip. The Open/Close/In Use button still does: its tip explains the grayed In Use state.
+- In Use, Scan Ports, and Scan Devices are a checkbox on a button. The checkbox and the button each have their own sentence.
+
 ## Title strip
 - Light-blue bar, black outline; 8px gap from the orange border
 - Single ~28px line: **Port & Device Identification**
@@ -36,17 +42,18 @@ Version: 3.18 — Timed initialize.steps + optional wait_for_regex; MB607 enter-
 - Clicking a header button runs that action once and clears the Scan Ports and Scan Devices auto-repeat checkboxes. Scan Ports / Scan Devices leave the In Use checkbox as-is. The In Use button checks In Use and unchecks Scan Ports. Ports this app has Open are never opened or identified by those scans.
 - **Scan Devices** (header) is unchanged; the Manually-panel button is **Identify**. Scan Ports, Scan Devices, auto-scan, and retest never probe a port this app has **Open**. Each of those paths prints that port’s `Port:` header then `Skipped, port is Open`, and leaves the Open row’s Status and Connected Device text alone.
 - Column titles and cells are left-anchored
-- Fixed column widths: Status 80, Port # 64 (fits `COM99` plus 2px cell padding), ID/Baud 110; Serial Driver / Connected Device fills the rest. The Port *dropdown* stays sized from `/tmp/serialdemo/ttyUSB0`
+- Fixed column widths: Status 80, Port # 72 (fits displayed `COM 99` plus 2px cell padding), ID/Baud 110; Serial Driver / Connected Device fills the rest. The Port *dropdown* stays sized from `/tmp/serialdemo/ttyUSB0` (with a space before trailing digits when that pattern exists)
 - Flat 1px `#A0A0A0` border around the list (same as the white boxes), one line
-- Default **6** rows, 2px cell padding, 24px row height. Extra or lost *window height* changes only this table (more or fewer visible rows). Minimum is **1** row. No maximum.
-- Port names are the real Windows names (`COM4`), sorted naturally (`COM2` before `COM10`)
+- Vertical scrollbar is always shown, including with 0, 1, or 2 ports. Entries are not capped; more than the visible rows scroll
+- Default opening size still shows **6** rows, 2px cell padding, 24px row height. Minimum window height shows exactly **2** rows. Extra window height goes only to this list (more visible rows; a partial bottom row is fine). No maximum
+- Port names **display** with a space between letters and digits (`COM 4`, `COM 10`). Opening the port, In Use checks, matching, and Select/Exit JSON keep the real OS name (`COM4`). Linux names like `/dev/ttyUSB0` get the same letter-digit space (`/dev/ttyUSB 0`) when letters sit against digits; names with no such pair stay as-is. Sorted naturally on the real names (`COM2` before `COM10`)
 - IDs show as hex VID:PID, e.g. `0x10C4:0xEA60`
 - Single-click a row to select that port (row turns yellow; Port box follows)
 - Identified rows are bold
 - Double-click a row is the same as **Select**
 - In Use rows appear in the list and Port dropdown only when the In Use checkbox is on
 - List Status column values stay **Available** / **In Use** / **Open** / **Identified** (not the bottom Port Status words)
-- Serial Driver / Connected Device: Available / In Use rows (and Open rows with no identified device) show the matched `serial_ports.json` chip (`manufacturer` + `model`), or the OS description if none matches. Identified rows, and Open rows that already have an identified device, show manufacturer, model, and short description from `devices_info.json` when present (else `devices.json`). If that device’s `response.append_response` is true, the formatted identify `device_column` is appended after the name (` - `). If it is false, the response text is never shown. Clicking **Open** only changes the Status cell (Available/Identified → Open) and Port Status; it does not replace or clear the Connected Device text.
+- Serial Driver / Connected Device: Available / In Use rows (and Open rows with no identified device) show the matched `serial_ports.json` chip (`manufacturer` + `model`). Ports with no VID:PID match show **Unknown Port** (the null catalog entry). Identified rows, and Open rows that already have an identified device, show manufacturer, model, and short description from `devices_info.json` when present (else `devices.json`). If that device’s `response.append_response` is true, the formatted identify `device_column` is appended after the name (` - `). If it is false, the response text is never shown. Clicking **Open** only changes the Status cell (Available/Identified → Open) and Port Status; it does not replace or clear the Connected Device text.
 
 ## Manually (port / device box)
 - Titled light-blue box under Automated
@@ -57,15 +64,15 @@ Version: 3.18 — Timed initialize.steps + optional wait_for_regex; MB607 enter-
 ### White box 1
 - One row: **Port** combo (sized from `/tmp/serialdemo/ttyUSB0`, then shortened by the Baud grow), **Baud** (1.5× the old 8-char width), **Settings**, **Open** at the right. Port shrinks by the same pixel amount Baud grows, so the row width and Open stay put.
 - 16px between those groups
-- **Port** / **Baud** / **Device**: editable (Port, Baud) or readonly (Device) combobox with the same single 1px outline as Settings. No `* All *` or `* Manual Entry *` item. Baud lists the selected port's `serial_ports.json` chip `baud_rates` (or `STANDARD_BAUD_RATES` clipped to that chip's `min_baud`..`max_baud` if `baud_rates` is missing) as full integers with comma thousands separators (`9,600`, `115,200`, `1,000,000`). Typed values strip commas (old `115.2K` still parses). An unknown port (no VID/PID match) uses the standard baud list (no 600). Selecting a device does not shrink this list. The user may still type a rate. Do not add a divider. The Baud box is sized so `1,000,000` fits.
-- **Port** shows `No Ports Available` until a port exists, then defaults to the first **Available** port
+- **Port** / **Baud** / **Device**: editable (Port, Baud) or readonly (Device) combobox with the same single 1px outline as Settings. No `* All *` or `* Manual Entry *` item. Baud lists the selected port's `serial_ports.json` chip `baud_rates` (or `STANDARD_BAUD_RATES` clipped to that chip's `min_baud`..`max_baud` if `baud_rates` is missing) as full integers with comma thousands separators (`9,600`, `115,200`, `1,000,000`). Typed values strip commas (old `115.2K` still parses). An unknown port (no VID/PID match, or no USB IDs) uses the first `serial_ports.json` **Unknown Port** entry (`vid`/`pid` `0x0000`, manufacturer `Unknown`, model `Port` — displays as `Unknown Port`) for the Baud list and the Port Settings lists. That 0000:0000 row is never treated as a real chip match. If `serial_ports.json` is missing, the app creates it with only that null entry and uses it. Selecting a device does not shrink this list. The user may still type a rate. Do not add a divider. The Baud box is sized so `1,000,000` fits. The Port dropdown shows the spaced display names (`COM 4`).
+- **Port** dropdown is empty (no entries, blank value) while the Automated table has no shown rows — including when the In Use check-button hides every row. Do not show `No Ports Available` in the dropdown. When rows appear again, it defaults to the first **Available** port
 - Port dropdown lists Available / Open / Identified ports; In Use ports only when the In Use checkbox is on
-- **Settings**: read-only field with the same 1px outline, default `8 - N - 1 - N` (data bits, parity letter, stop bits, flow letter, each joined with ` - `). Parity: **N** None, **E** Even, **O** Odd, **M** Mark, **S** Space. Flow: **N** none, **R** RTS/CTS, **X** XON/XOFF. Width is computed from the longest legal string (`8 - N - 1 - N` / `8 - S - 2 - X`); click opens the dialog
+- **Settings**: read-only field with the same 1px outline, default `8 - None - 1 - None` (data bits, parity word, stop bits, flow word, Data - Parity - Stop - Flow, each joined with ` - `). Parity words: **None**, **Odd**, **Even**, **Mark**, **Space**. Flow words: **None**, **RTS/CTS**, **DTR/DSR**, **xON/xOFF**, **Full** (`Full` is RTS/CTS and DTR/DSR together). **xON/xOFF** is display only; the stored choice stays `xOff/xOn`, and old files that say `XON/XOFF`, `XOFF/XON`, or `xON/xOFF` still load as that choice. **DTR/DSR** and **Full** are stored as those strings. Width is computed from the longest legal string (`8 - Space - 2 - xON/xOFF`); click opens the dialog. Bottom **Port Status** still uses the letter form (`8 - N - 1 - N`, `8 - N - 1 - D`, `8 - N - 1 - F`).
 - **Open** is one 96px button with three states (no port path in the label):
   - `Open` when the port is free
   - `Close` when this app has it open (click closes it)
   - Grayed `In Use` when another program holds the port
-- Every app open (manual Open, scan/identify, availability probe) goes through `open_serial_idle_dtr`: construct closed, `dtr=False`, `open()`, `dtr=False` again so DTR idles HIGH. pyserial polarity: `ser.dtr = True` / `ser.rts = True` drives the adapter TTL pin LOW; False is HIGH. RTS is not changed on open. Some drivers/OSes still pulse DTR on open; the line is undriven while no port is open.
+- Every app open (manual Open, scan/identify, availability probe) goes through `open_serial_idle_dtr`: construct closed, `dtr=False`, `open()`, `dtr=False` again so DTR idles HIGH. pyserial polarity: `ser.dtr = True` / `ser.rts = True` drives the adapter TTL pin LOW; False is HIGH. RTS is not changed on open. Some drivers/OSes still pulse DTR on open; the line is undriven while no port is open. **Exception:** Flow **DTR/DSR** or **Full** opens with `dsrdtr=True`. pyserial then treats DTR as the handshake line (Windows `DTR_CONTROL_HANDSHAKE`; POSIX open already skips its own DTR update). The `dtr` setter does not check `dsrdtr`, so forcing `ser.dtr` after open would drive the pin and fight the handshake. Those opens do not assign `ser.dtr` before or after `open()`. A device DTR reset pulse is skipped in that case (`DTR is the handshake line`) instead of toggling the line. RTS/CTS still does not touch RTS.
 - **Identify** / Scan Devices: if that device’s `commands.reset` is present, the worker thread (same as today’s pause_ms sleeps — the Tk main loop is not blocked extra) pulses the configured line, then waits for `wait_for` (case-insensitive substring of the accumulated RX buffer; extra text around the prompt is fine; a match may span reads) and optional `wait_for_regex`. Then initialize: if `steps` is set, each step is logged (`COM8 - Wait 10 ms`, `COM8 - Sent: CR`, `COM8 - Sent: debug CR`) and `expect` is checked against everything received since those sends; else the old single `message` / `pause_ms` form is used. Then the existing identify command + regex. Logs e.g. `COM8 - DTR reset pulse 100 ms`, `COM8 - Received: Press CR key for command Debug Mode`, `COM8 - Wait 10 ms`, `COM8 - Sent: CR`, `COM8 - Sent: debug CR`, `COM8 - Received: Enter Command`. A wait timeout is an identify failure for that baud. Devices without `reset` / `steps` are unchanged.
 - Device Editor **Reset** includes optional **Wait For Regex**. **Initialize Steps** is a multi-line field, one step per line: `wait 10` or `send debug\r` (`\r` / `\n` are allowed). Blank steps keep the old **Initialize Command** / **Initialize Pause** fields.
 
@@ -87,38 +94,40 @@ Version: 3.18 — Timed initialize.steps + optional wait_for_regex; MB607 enter-
 | Open | Disabled | Shows `Close` |
 | Device, Identify, Select | Disabled | Enabled |
 
-When the list is empty, only the header buttons and Exit stay enabled.
+When the list is empty, Open and Select are grayed out with the same `_set_button_enabled` path as other disable rules, and only the header buttons and Exit stay enabled. When rows appear again (Refresh / rescan / unhiding In Use ports), Open and Select follow the usual enable/disable rules above.
 
 ## Bottom row
 - Still inside the orange frame, not in a blue box
-- Left: **Port Status:** [value] and **Device Status:** [value] inline (exception to labels-above)
+- Left: **Port:** [value] and **Device:** [value] inline (exception to labels-above)
 - Right: **Select** then **Exit**, each 96px, 8px apart; Exit’s right edge is the common right edge
-- Status fields are 24px high with the same 1px outline, vertically centered with Select / Exit. They are Labels (not character-width entries). After `update_idletasks()`, wrap width is `winfo_reqwidth()` of a temp Label using the widget’s resolved font (`Font(font=widget.cget("font"))` / `nametofont`) for every value the field can show (**Nothing Identified**, **Identified**, **3rd Failure**, **Unknown Device**, plus every Identified device label from `devices.json` + `devices_info.json`, including appended `device_column` text when `append_response` is true, for Device Status; **COM256**, **COM256   1,000,000   8 - S - 2 - X**, **COM256 - Failed to open**, … for Port Status), plus the 1px outline, then rounded up to the 8px grid. Device Status stretches into the free space between Port Status and Select/Exit. If that leftover is still too narrow for the longest label, the window minimum width grows so the text is never clipped.
-- Port Status: clicking a list row (or picking the port) shows just the port, e.g. `COM8`. After Identify/Scan confirms a device on that port, it shows `COM8   115,200   8 - N - 1 - N` — three spaces between groups: port, comma baud (`300`, `1,200`, `9,600`, `19,200`, `115,200`, `460,800`, `921,600`, `1,000,000`, …), then the same Settings string (data - parity - stop - flow). After Open succeeds, the same format uses the settings the port was opened with. If Open fails: `COM8 - Failed to open`. Picking a Device does **not** change Port Status. Changing Baud / Port Settings does **not** overwrite an Identified or Opened line.
+- Status fields are 24px high with the same 1px outline, vertically centered with Select / Exit. They are Labels (not character-width entries). After `update_idletasks()`, wrap width is `winfo_reqwidth()` of a temp Label using the widget’s resolved font (`Font(font=widget.cget("font"))` / `nametofont`) for every value the field can show (**Nothing Identified**, **Identified**, **3rd Failure**, **Unknown Device**, plus every Identified device label from `devices.json` + `devices_info.json`, including appended `device_column` text when `append_response` is true, for Device Status; **COM 256**, **COM 256   1,000,000   8 - S - 2 - X**, **COM 256 - Failed to open**, … for Port Status), plus the 1px outline, then rounded up to the 8px grid. Device Status stretches into the free space between Port Status and Select/Exit. If that leftover is still too narrow for the longest label, the window minimum width grows so the text is never clipped.
+- Port Status: clicking a list row (or picking the port) shows just the port, e.g. `COM 8`. After Identify/Scan confirms a device on that port, it shows `COM 8   115,200   8 - N - 1 - N` — three spaces between groups: displayed port name, comma baud (`300`, `1,200`, `9,600`, `19,200`, `115,200`, `460,800`, `921,600`, `1,000,000`, …), then the letter Settings string (data - parity - stop - flow). Flow letters: **N** none, **R** RTS/CTS, **D** DTR/DSR, **X** xON/xOFF, **F** Full (RTS/CTS and DTR/DSR). After Open succeeds, the same format uses the settings the port was opened with. If Open fails: `COM 8 - Failed to open`. Picking a Device does **not** change Port Status. Changing Baud / Port Settings does **not** overwrite an Identified or Opened line. While the Automated table has no shown rows (no ports, or the In Use filter hides every row), Port Status shows `No Ports available` instead of those click/identify/open/fail strings. When rows appear again, Port Status goes back to the usual text.
 - Device Status words: **Nothing Identified** until Identify or Scan Devices confirms the selected dropdown device on that port, then the same text as that row’s **Serial Driver / Connected Device** cell (manufacturer, model, and short description; plus the formatted `device_column` when `response.append_response` is true). Picking a *different* device in the dropdown returns Device Status to **Nothing Identified** and clears the Identify failure count. Opening an already-identified port does not change Device Status.
 - Identify button failures (same device, try-again): **Failed**, then **2nd Failure**, **3rd Failure**, **4th Failure**, … (normal English ordinals: 11th, 21st, 22nd, 23rd). A successful Scan Devices confirmation of the selected device sets **Identified** and clears the count. A Scan Devices miss does not increment this count
 - If `devices.json` is missing or invalid, Device Status shows that error. Errors from `serial_ports.json` / `devices_info.json` are logged; they do not overwrite a devices.json error
 
 ## Port Settings dialog
 - Open by **click** on the main **Settings** value
+- No OS title bar and no window X (borderless popup). A 1px black outline is the outer edge, then the orange 3px frame, so the edge is clear without the OS frame
+- Centered over the main window, modal, and kept above it. No separate taskbar button. Clicking the main window does not bury it
 - Orange 3px outer border; 8px padding; light-blue box with black 1px outline
 - Title **Port Settings** upper-left in the blue box
 - Defaults: Data Bits 8, Parity None, Stop Bits 1, Flow None
-- Lists (slide 3) — used when the port’s VID:PID has no `serial_ports.json` match and no device is identified. Baud’s unknown-port fallback is also `STANDARD_BAUD_RATES`, but a **matched chip** drives the Baud list (see White box 1). Data/Parity/Stop/Flow still ignore the chip catalog when no device is identified; an identified device’s own `serial_parameters` lists win when present:
+- Lists — used when the port has no identified device. Unknown ports (no VID:PID match) take Data/Parity/Stop/Flow and Baud from the **Unknown Port** `serial_ports.json` row (same values as the old slide-3 lists). A **matched chip** still drives the Baud list (see White box 1) but does not replace Data/Parity/Stop/Flow unless a device is identified; an identified device’s own `serial_parameters` lists win when present:
   - Data: 8, 7, 6, 5
   - Parity: None, Odd, Even, Mark, Space
   - Stop: 1, 2
-  - Flow: None, RTS/CTS, xOff/xOn
+  - Flow: None, RTS/CTS, DTR/DSR, xON/xOFF, Full. The menu shows those words. The stored xON/xOFF choice remains `xOff/xOn` (aliases `XON/XOFF`, `XOFF/XON`, `xON/xOFF`, and the older spellings still load). **DTR/DSR** and **Full** are stored as `DTR/DSR` and `Full`. **Full** opens with `rtscts=True` and `dsrdtr=True`. The Unknown Port row in `serial_ports.json` lists `None`, `RTS/CTS`, `DTR/DSR`, `XON/XOFF`, `Full`. FTDI, Prolific, and CP210x rows stay `None`, `RTS/CTS`, `XON/XOFF`.
 - White inner box, labels above controls, 2×2 reading order:
   - **Data Bits** / **Parity** on the first row, **Stop Bits** / **Flow** on the second
-  - Green readonly box = live draft (`8 - N - 1 - N`, same helper as the main Settings field); **Select** (96px) to the right
+  - Green readonly box = live draft (`8 - None - 1 - None`, same helper as the main Settings field); **Select** (96px) to the right
 - Below white box, still in blue: cream readonly current applied settings + **Exit** (96px)
-- Preview lines are sized from the longest legal settings string (`8 - N - 1 - N`)
+- Preview lines are sized from the longest legal settings string (`8 - Space - 2 - xON/xOFF`)
 - **Select** applies values, updates main Settings, sets Port Status to **Unknown**, closes
-- **Exit** / window X closes without applying
-- Enter = Select, Escape = Exit
+- **Exit** and **Esc** close without applying (same as the old window X). There is no title-bar X
+- **Enter** = Select
 
 ## Window
-- Default size fits the content at 6 Automated rows: 3px orange frame, then 8px padding on every edge (including the bottom). No extra empty band below Port Status / Select / Exit
-- Minimum *width* still fits that content (Device Status labels, Port dropdown, Open/Identify). Minimum *height* is the same layout with the Automated table showing exactly **one** row. No maximum height. Title strip, Manually boxes, and the bottom bar keep their height; only the table row has grid weight.
-- Title-bar icon is a drawn DE-9 (DB9) connector face (Iris orange, 5+4 pins), not the default Tk feather. Files in `assets/` (`serial_icon_16/24/32/48/256.png`, `serial_icon.png`, multi-size `serial_icon.ico` with BMP 16/24/32/48 plus PNG 256). Path is relative to the script, or `sys._MEIPASS` when frozen. Linux uses `iconphoto`. Windows uses `root.iconbitmap(default=…)` plus `SetCurrentProcessExplicitAppUserModelID` so the title bar and taskbar show the DE-9. The Settings pop-up and device editor get the same icon. A failed load is logged and PNG `iconphoto` is the fallback.
+- Default size fits the content at 6 Automated rows: 3px orange frame, then 8px padding on every edge (including the bottom). No extra empty band below Port Status / Select / Exit. Raising the list minimum does not shrink this opening height
+- Minimum *width* still fits that content (Device Status labels, Port dropdown, Open/Identify). Minimum *height* is the same layout with the Automated table showing exactly **two** rows and the vertical scrollbar still visible. No maximum height. Title strip, Manually boxes, and the bottom bar keep their height; only the table row has grid weight, so every extra pixel of a taller window goes to the list
+- Title-bar icon is a drawn DE-9 (DB9) connector face (Iris orange, 5+4 pins), not the default Tk feather. Files in `assets/` (`serial_icon_16/24/32/48/256.png`, `serial_icon.png`, multi-size `serial_icon.ico` with BMP 16/24/32/48 plus PNG 256). Path is relative to the script, or `sys._MEIPASS` when frozen. Linux uses `iconphoto`. Windows uses `root.iconbitmap(default=…)` plus `SetCurrentProcessExplicitAppUserModelID` so the title bar and taskbar show the DE-9. The device editor gets the same icon. The Port Settings popup has no title bar, so that icon is not shown in a caption. A failed load is logged and PNG `iconphoto` is the fallback.

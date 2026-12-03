@@ -6,6 +6,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from picker_logic import (
+    FLOW_CHOICES,
+    FLOW_XOFF_XON,
+    normalize_flow_choice,
+    select_handoff_payload,
+    settings_choices_for_picker,
+    ui_settings_from_device,
+)
 from device_data import (
     STANDARD_BAUD_RATES,
     baud_rates_for_device,
@@ -31,8 +39,11 @@ from device_data import (
     load_devices_info_file,
     load_serial_ports_file,
     match_device_info,
+    is_unknown_uart_ic,
     match_uart_ic,
     migrate_device,
+    unknown_uart_ic,
+    unknown_uart_ic_entry,
     migrate_payload,
     parse_controllers_text,
     parse_usb_id,
@@ -57,6 +68,149 @@ def _raw_file():
 def _loaded():
     payload, error = load_device_file(str(DEVICES_JSON))
     return payload, error
+
+
+class FlowControlJsonTests(unittest.TestCase):
+    def test_device_and_info_files_round_trip_new_flow_values(self):
+        folder = Path(tempfile.mkdtemp())
+        devices_path = folder / "devices.json"
+        info_path = folder / "devices_info.json"
+        devices = {
+            "devices": [
+                {
+                    "manufacturer": "A",
+                    "model": "DtrBox",
+                    "serial_parameters": {
+                        "baud_rates": [9600],
+                        "data_bits": 8,
+                        "parity": "None",
+                        "stop_bits": 1,
+                        "flow_control": "DTR/DSR",
+                    },
+                },
+                {
+                    "manufacturer": "A",
+                    "model": "FullBox",
+                    "serial_parameters": {"flow_control": "Full"},
+                },
+                {
+                    "manufacturer": "A",
+                    "model": "XonBox",
+                    "serial_parameters": {"flow_control": "xOff/xOn"},
+                },
+                {
+                    "manufacturer": "A",
+                    "model": "OldXon",
+                    "serial_parameters": {"flow_control": "XON/XOFF"},
+                },
+                {
+                    "manufacturer": "A",
+                    "model": "ShownXon",
+                    "serial_parameters": {"flow_control": "xON/xOFF"},
+                },
+            ]
+        }
+        info = {
+            "devices": [
+                {
+                    "manufacturer": "A",
+                    "model": "DtrBox",
+                    "serial_parameters": {
+                        "flow_control": [
+                            "None",
+                            "RTS/CTS",
+                            "DTR/DSR",
+                            "XON/XOFF",
+                            "Full",
+                        ]
+                    },
+                }
+            ]
+        }
+        try:
+            devices_path.write_text(json.dumps(devices), encoding="utf-8")
+            info_path.write_text(json.dumps(info), encoding="utf-8")
+            loaded, error = load_device_file(str(devices_path))
+            self.assertIsNone(error)
+            by_model = {item["model"]: item for item in loaded["devices"]}
+            self.assertEqual(
+                by_model["DtrBox"]["serial_parameters"]["flow_control"],
+                "DTR/DSR",
+            )
+            self.assertEqual(
+                by_model["FullBox"]["serial_parameters"]["flow_control"],
+                "Full",
+            )
+            self.assertEqual(
+                by_model["XonBox"]["serial_parameters"]["flow_control"],
+                "xOff/xOn",
+            )
+            # Old spellings stay in the file; the UI maps them to xOff/xOn.
+            self.assertEqual(
+                by_model["OldXon"]["serial_parameters"]["flow_control"],
+                "XON/XOFF",
+            )
+            self.assertEqual(
+                ui_settings_from_device(by_model["DtrBox"])["flow_control"],
+                "DTR/DSR",
+            )
+            self.assertEqual(
+                ui_settings_from_device(by_model["FullBox"])["flow_control"],
+                "Full",
+            )
+            self.assertEqual(
+                ui_settings_from_device(by_model["OldXon"])["flow_control"],
+                FLOW_XOFF_XON,
+            )
+            self.assertEqual(
+                ui_settings_from_device(by_model["ShownXon"])["flow_control"],
+                FLOW_XOFF_XON,
+            )
+            self.assertEqual(normalize_flow_choice("xON/xOFF"), FLOW_XOFF_XON)
+            for model, flow in (
+                ("DtrBox", "DTR/DSR"),
+                ("FullBox", "Full"),
+                ("XonBox", FLOW_XOFF_XON),
+            ):
+                choice = ui_settings_from_device(by_model[model])["flow_control"]
+                self.assertEqual(choice, flow)
+                payload = select_handoff_payload(
+                    port="COM4",
+                    baud=9600,
+                    data_bits=8,
+                    stop_bits=1,
+                    parity="None",
+                    flow_control=choice,
+                )
+                self.assertEqual(payload["flow_control"], flow)
+
+            again = folder / "devices_round.json"
+            again.write_text(json.dumps(loaded), encoding="utf-8")
+            reloaded, reload_error = load_device_file(str(again))
+            self.assertIsNone(reload_error)
+            re_by_model = {item["model"]: item for item in reloaded["devices"]}
+            self.assertEqual(
+                re_by_model["DtrBox"]["serial_parameters"]["flow_control"],
+                "DTR/DSR",
+            )
+            self.assertEqual(
+                re_by_model["FullBox"]["serial_parameters"]["flow_control"],
+                "Full",
+            )
+
+            info_loaded, info_error = load_devices_info_file(str(info_path))
+            self.assertIsNone(info_error)
+            listed = info_loaded["devices"][0]["serial_parameters"]["flow_control"]
+            self.assertEqual(
+                listed,
+                ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
+            )
+            choices = settings_choices_for_picker(device=info_loaded["devices"][0])
+            self.assertEqual(choices["flow_control"], FLOW_CHOICES)
+        finally:
+            for path in folder.iterdir():
+                path.unlink()
+            folder.rmdir()
 
 
 class UsbIdTests(unittest.TestCase):
@@ -275,6 +429,26 @@ class BaudAndMatchTests(unittest.TestCase):
         self.assertEqual(
             baud_rates_for_picker(device=device, uart_ic=None),
             list(STANDARD_BAUD_RATES),
+        )
+        unknown = unknown_uart_ic_entry()
+        self.assertEqual(unknown["manufacturer"], "Unknown")
+        self.assertEqual(unknown["model"], "Port")
+        self.assertEqual(
+            baud_rates_for_picker(device=None, uart_ic=unknown),
+            list(STANDARD_BAUD_RATES),
+        )
+        self.assertEqual(
+            unknown["serial_parameters"]["data_bits"],
+            [8, 7, 6, 5],
+        )
+        self.assertEqual(unknown["serial_parameters"]["stop_bits"], [1, 2])
+        self.assertEqual(
+            unknown["serial_parameters"]["parity"],
+            ["None", "Odd", "Even", "Mark", "Space"],
+        )
+        self.assertEqual(
+            unknown["serial_parameters"]["flow_control"],
+            ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
         )
 
     def test_known_chip_uses_serial_ports_baud_rates(self):
@@ -509,9 +683,23 @@ class SerialPortsFileTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(len(raw["serial_ports"]), len(payload["serial_ports"]))
         models = [ic["model"] for ic in payload["serial_ports"]]
+        self.assertEqual(payload["serial_ports"][0]["model"], "Port")
+        self.assertEqual(payload["serial_ports"][0]["vid"], "0x0000")
+        self.assertEqual(payload["serial_ports"][0]["pid"], "0x0000")
+        self.assertTrue(is_unknown_uart_ic(payload["serial_ports"][0]))
         self.assertIn("FT232R/RL/RQ", models)
         self.assertIn("PL2303HX/TA/SA/RA", models)
         self.assertIn("CP210x (CP2102/2104/2105/2108)", models)
+        unknown_flow = payload["serial_ports"][0]["serial_parameters"]["flow_control"]
+        self.assertEqual(
+            unknown_flow,
+            ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
+        )
+        for ic in payload["serial_ports"][1:]:
+            listed = ic["serial_parameters"]["flow_control"]
+            self.assertNotIn("DTR/DSR", listed)
+            self.assertNotIn("Full", listed)
+            self.assertEqual(listed, ["None", "RTS/CTS", "XON/XOFF"])
         for ic in payload["serial_ports"]:
             self.assertTrue(str(ic["vid"]).startswith("0x"))
             self.assertIn("vid", ic)
@@ -537,6 +725,23 @@ class SerialPortsFileTests(unittest.TestCase):
         self.assertEqual(payload, {"serial_ports": []})
         self.assertIn("missing", error)
         self.assertIn("no known UART ICs", error)
+        created = Path(tempfile.mkdtemp()) / "serial_ports.json"
+        payload, error = load_serial_ports_file(str(created), create_if_missing=True)
+        self.assertIsNone(error)
+        self.assertTrue(created.is_file())
+        self.assertEqual(len(payload["serial_ports"]), 1)
+        self.assertTrue(is_unknown_uart_ic(payload["serial_ports"][0]))
+        self.assertEqual(uart_ic_label(payload["serial_ports"][0]), "Unknown Port")
+        reread, reread_error = load_serial_ports_file(str(created))
+        self.assertIsNone(reread_error)
+        self.assertTrue(is_unknown_uart_ic(reread["serial_ports"][0]))
+        self.assertEqual(
+            reread["serial_ports"][0]["serial_parameters"]["flow_control"],
+            ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
+        )
+        self.assertEqual(format_usb_id(0), "0x0000")
+        os.unlink(created)
+        os.rmdir(created.parent)
         handle, path = tempfile.mkstemp(suffix=".json")
         os.close(handle)
         try:
@@ -579,7 +784,14 @@ class SerialPortsFileTests(unittest.TestCase):
         ftdi = match_uart_ic(ics, "0x0403", "0x6001")
         self.assertEqual(ftdi["manufacturer"], "FTDI")
         self.assertEqual(uart_ic_label(ftdi), "FTDI FT232R/RL/RQ")
-        self.assertIsNone(match_uart_ic(ics, "0x0403", "0x9999"))
+        unknown = match_uart_ic(ics, "0x0403", "0x9999")
+        self.assertEqual(unknown["model"], "Port")
+        self.assertTrue(is_unknown_uart_ic(unknown))
+        self.assertEqual(uart_ic_label(unknown), "Unknown Port")
+        self.assertEqual(match_uart_ic(ics, None)["model"], "Port")
+        self.assertEqual(match_uart_ic(ics, "Unknown")["model"], "Port")
+        self.assertIsNot(match_uart_ic(ics, "0x0000", "0x0000"), ftdi)
+        self.assertTrue(is_unknown_uart_ic(match_uart_ic(ics, "0x0000", "0x0000")))
         prolific = match_uart_ic(ics, "0x067B:0x2303")
         self.assertEqual(prolific["model"], "PL2303HX/TA/SA/RA")
         cp210x = match_uart_ic(ics, 0x10C4, 0xEA60)
@@ -591,6 +803,9 @@ class SerialPortsFileTests(unittest.TestCase):
         self.assertEqual(match_uart_ic(vid_only, "0x1234", "0x0001")["model"], "Hit")
         self.assertEqual(match_uart_ic(vid_only, "0x1234", "0x9999")["model"], "Chip")
         self.assertEqual(match_uart_ic(vid_only, "0x1234")["model"], "Chip")
+        self.assertIsNone(match_uart_ic(vid_only, "0xFFFF", "0x0001"))
+        self.assertEqual(unknown_uart_ic_entry()["manufacturer"], "Unknown")
+        self.assertEqual(unknown_uart_ic([unknown_uart_ic_entry()])["model"], "Port")
 
 
 class DevicesInfoFileTests(unittest.TestCase):

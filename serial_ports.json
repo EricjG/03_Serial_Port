@@ -1,6 +1,24 @@
 {
   "serial_ports": [
     {
+      "manufacturer": "Unknown",
+      "model": "Port",
+      "vid": "0x0000",
+      "pid": "0x0000",
+      "serial_parameters": {
+        "min_baud": 300,
+        "max_baud": 921600,
+        "baud_rates": [300, 1200, 2400, 4800, 9600, 14400, 19200, 28800, 38400, 57600, 115200, 230400, 460800, 921600],
+        "data_bits": [8, 7, 6, 5],
+        "stop_bits": [1, 2],
+        "parity": ["None", "Odd", "Even", "Mark", "Space"],
+        "flow_control": ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"]
+      },
+      "documents": {
+        "note_short": "Null fallback for ports with no VID:PID match or no USB IDs. Never used as a real 0000:0000 chip match."
+      }
+    },
+    {
       "manufacturer": "FTDI",
       "model": "FT232R/RL/RQ",
       "vid": "0x0403",
