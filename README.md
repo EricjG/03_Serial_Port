@@ -7,6 +7,46 @@ This is split into 2 different types of apps
 2nd App allows user to test the port and/or to identfy a port.
 In addition is has a develop and test to find a Device connected to a serial port.
 
+Equipment manuals live on Eric's Google Drive, not in this repo.
+
+## Project layout
+
+```
+serial_port_app.py
+run.bat
+requirements.txt
+README.md
+.gitignore
+pyrightconfig.json
+.vscode/
+.github/
+serial_selector/
+data/
+assets/
+tools/
+tests/
+docs/
+  PRD/
+  GUI/
+  datasheets/
+  progress/
+archive/
+```
+
+- `serial_port_app.py` — picker app. `run.bat` launches it from this folder.
+- `serial_selector/` — package (`picker_logic.py`, `device_data.py`, `tooltips.py`, `app_icon.py`).
+- `data/` — `devices.json`, `serial_ports.json`, `devices_info.json`.
+- `assets/` — window icons (`serial_icon.*`).
+- `tools/` — `make_serial_icon.py` (writes the icons into `assets/`).
+- `tests/` — all `test_*.py` modules.
+- `docs/PRD/` — product requirements.
+- `docs/GUI/` — screen notes ([UI.md](docs/GUI/UI.md)).
+- `docs/datasheets/` — USB-serial vendor-id datasheet.
+- `docs/progress/` — link to the progress doc.
+- `archive/` — early ChatGPT copies and stray files that are not part of the app.
+- `.github/` — GitHub Actions (tests on Ubuntu and Windows).
+- `.vscode/` — launch and task configs for `serial_port_app.py`.
+
 ## Setup
 
 From this folder, create a local virtual environment and install the Python packages (Windows):
@@ -29,16 +69,16 @@ pip install -r requirements.txt
 The tests do not need a serial cable or a window. From this folder:
 
 ```
-python -m unittest discover -v
+python -m unittest discover -s tests -t .
 ```
 
-You can also run one file: `python -m unittest test_device_identity.py`
+You can also run one file: `python -m unittest tests.test_device_identity`
 
 GitHub Actions runs the same command on every push and pull request (Ubuntu and Windows, Python 3.12).
 
 ## Device data files
 
-Three JSON files sit in this folder (a later change will move them to a shared devices folder):
+Three JSON files sit in `data/`:
 
 | File | Role | Lookup |
 |---|---|---|
