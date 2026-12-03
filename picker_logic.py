@@ -1341,3 +1341,199 @@ def picker_control_state(has_ports, selected_port=None, port_status=None, held=F
         "select": True,
         "status": port_status or STATUS_AVAILABLE,
     }
+
+
+AUTOMATED_TITLE = "Automated"
+# Three spaces after Automated (deck row 29, while a port scan is running).
+AUTOMATED_SCANNING_LABEL = "Automated   Scanning system Ports"
+# Two spaces after Automated when Scan Ports and Scan Devices are both off.
+AUTOMATED_SCANS_OFF_LABEL = "Automated  All Scans are off"
+# Two spaces after Automated (deck row 29, while a device is actually probed).
+WINDOW_FLOOR_WIDTH = 913
+WINDOW_FLOOR_HEIGHT = 402
+
+_WINDOW_GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)([+-]\d+)([+-]\d+)$")
+
+
+def automated_identifying_label(device, port, baud):
+    """'Automated  Identifying Device {Make & model} on {Port #} at {Baud rate}'."""
+    name = identify_device_name(device)
+    port_text = format_port_display(port)
+    baud_text = format_baud_label(baud)
+    if not baud_text:
+        baud_text = "?" if baud is None or baud == "" else str(baud)
+    return f"Automated  Identifying Device {name} on {port_text} at {baud_text}"
+
+
+def choose_displayed_baud(current, rates, item_baud=None, device_baud=None):
+    """Baud to show when a port is selected.
+
+    Keep current when it is in the new list. Otherwise the list item's baud,
+    otherwise the device's baud, otherwise the closest rate in the list.
+    """
+    cleaned = []
+    seen = set()
+    for item in rates or ():
+        try:
+            baud = parse_baud(item)
+        except (TypeError, ValueError):
+            continue
+        if baud <= 0 or baud in seen:
+            continue
+        seen.add(baud)
+        cleaned.append(baud)
+
+    def as_baud(value):
+        if value is None or value == "":
+            return None
+        try:
+            return parse_baud(value)
+        except (TypeError, ValueError):
+            return None
+
+    if not cleaned:
+        fallback = as_baud(current)
+        return current if fallback is None else fallback
+    current_baud = as_baud(current)
+    if current_baud in seen:
+        return current_baud
+    for preferred in (item_baud, device_baud):
+        baud = as_baud(preferred)
+        if baud in seen:
+            return baud
+    target = current_baud
+    if target is None:
+        target = as_baud(item_baud)
+    if target is None:
+        target = as_baud(device_baud)
+    if target is None:
+        return cleaned[0]
+    return min(cleaned, key=lambda baud: (abs(baud - target), baud))
+
+
+def settings_fields_match(ui_settings, item_settings):
+    """True when UI Settings match the list item. No item settings → match."""
+    if not item_settings:
+        return True
+    ui_settings = ui_settings or {}
+
+    def same(key, normalizer):
+        left = ui_settings.get(key)
+        right = item_settings.get(key)
+        left_norm = normalizer(left)
+        right_norm = normalizer(right)
+        if left_norm is None and right_norm is None:
+            return ("" if left is None else str(left).strip()) == (
+                "" if right is None else str(right).strip()
+            )
+        return left_norm == right_norm
+
+    return (
+        same("data_bits", _data_bits_choice_label)
+        and same("stop_bits", _stop_bits_choice_label)
+        and same("parity", _parity_choice_label)
+        and same("flow_control", _flow_choice_label)
+    )
+
+
+def item_baud_settings_match(ui_baud, ui_settings, item_baud, item_settings):
+    """True when Baud and Settings match the selected list item.
+
+    A list item with no baud, or no settings, does not fail that half.
+    """
+    if item_baud not in (None, ""):
+        try:
+            if parse_baud(ui_baud) != parse_baud(item_baud):
+                return False
+        except (TypeError, ValueError):
+            return False
+    return settings_fields_match(ui_settings, item_settings)
+
+
+def select_button_enabled(*, selected, matches=True, opened=False):
+    """Select (widget 13). Nothing selected → off. Opened port stays on.
+
+    Otherwise on only when Baud and Settings match the selected list item.
+    """
+    if not selected:
+        return False
+    if opened:
+        return True
+    return bool(matches)
+
+
+def parse_window_geometry(spec):
+    """Tk 'WxH+X+Y' → dict, or None when the string is not a full geometry."""
+    if spec is None:
+        return None
+    match = _WINDOW_GEOMETRY_RE.match(str(spec).replace(" ", ""))
+    if not match:
+        return None
+    width, height, x, y = (int(part) for part in match.groups())
+    return {"width": width, "height": height, "x": x, "y": y}
+
+
+def geometry_on_any_screen(x, y, width, height, screens):
+    """True when the window rectangle intersects at least one screen."""
+    try:
+        width = int(width)
+        height = int(height)
+        x = int(x)
+        y = int(y)
+    except (TypeError, ValueError):
+        return False
+    if width <= 0 or height <= 0:
+        return False
+    for screen in screens or ():
+        try:
+            sx, sy, sw, sh = screen
+            sx, sy, sw, sh = int(sx), int(sy), int(sw), int(sh)
+        except (TypeError, ValueError):
+            continue
+        if sw <= 0 or sh <= 0:
+            continue
+        if x < sx + sw and x + width > sx and y < sy + sh and y + height > sy:
+            return True
+    return False
+
+
+def restored_window_placement(
+    saved,
+    min_width,
+    min_height,
+    screens,
+    floor_width=WINDOW_FLOOR_WIDTH,
+    floor_height=WINDOW_FLOOR_HEIGHT,
+):
+    """Saved size/position, or None when the file cannot be used.
+
+    Width and height are never below the current minimum (or the 913×402
+    floor). x and y are None when the saved position misses every screen;
+    the caller then keeps the default placement.
+    """
+    if not isinstance(saved, dict):
+        return None
+    try:
+        width = int(saved["width"])
+        height = int(saved["height"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    try:
+        floor_w = max(int(min_width or 0), int(floor_width))
+        floor_h = max(int(min_height or 0), int(floor_height))
+    except (TypeError, ValueError):
+        floor_w = int(floor_width)
+        floor_h = int(floor_height)
+    width = max(width, floor_w)
+    height = max(height, floor_h)
+    x = y = None
+    try:
+        x = int(saved["x"])
+        y = int(saved["y"])
+    except (KeyError, TypeError, ValueError):
+        x = y = None
+    if x is None or y is None or not geometry_on_any_screen(x, y, width, height, screens):
+        x = y = None
+    return {"width": width, "height": height, "x": x, "y": y}

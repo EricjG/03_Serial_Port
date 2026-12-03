@@ -53,7 +53,7 @@ TOOLTIPS = {
     ),
     "settings_field": (
         "Shows the port settings: Data - Parity - Stop - Flow\n"
-        "Click to open a window and change them"
+        "Click, or press Space or Enter, to open a window and change them"
     ),
     "open_button": (
         "Opens the Port with the Baud and Settings shown; click again to close it\n"
