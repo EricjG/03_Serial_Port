@@ -18,7 +18,7 @@ class SerialException(Exception):
 
 
 def _install_import_stubs():
-    """serial_port_app and device_editor import tkinter/pyserial at load time."""
+    """serial_port_app imports tkinter/pyserial at load time."""
     serial_mod = MagicMock(name="serial")
     serial_mod.SerialException = SerialException
     serial_mod.STOPBITS_ONE = 1
@@ -41,10 +41,8 @@ from device_data import (  # noqa: E402
     load_device_file,
     load_devices_info_file,
     load_serial_ports_file,
-    parse_controllers_text,
     scan_controller_ids,
 )
-from device_editor import DeviceEditorApp, PORT_VID_PID_LABEL  # noqa: E402
 from device_data import STANDARD_BAUD_RATES  # noqa: E402
 from picker_logic import (  # noqa: E402
     DATA_BITS_CHOICES,
@@ -95,6 +93,53 @@ def _devices_for_vid(vendor_id):
 
 def _bare_app():
     return SerialPortApp.__new__(SerialPortApp)
+
+
+def _identify_step(send, regex, pause_ms=0, device_column="{model}", append=False, retries=0):
+    return {
+        "steps": [{"send": send, "pause_ms": pause_ms}],
+        "pass": {"regex": regex} if regex else {},
+        "device_column": device_column,
+        "append_response": append,
+        "retries": retries,
+        "on_fail": "stop",
+    }
+
+
+def _sequence_device(
+    *,
+    manufacturer="X",
+    model="Y",
+    controllers=None,
+    baud_rates=(9600,),
+    identify=None,
+    hw_init=None,
+    power_on=None,
+    power_off=None,
+    parity="N",
+    stopbits=1,
+    bytesize=8,
+):
+    return {
+        "manufacturer": manufacturer,
+        "model": model,
+        "type": "",
+        "short_description": "",
+        "long_description": "",
+        "controllers": [] if controllers is None else controllers,
+        "serial_parameters": {
+            "baud_rates": list(baud_rates),
+            "parity": parity,
+            "stopbits": stopbits,
+            "bytesize": bytesize,
+        },
+        "sequence": {
+            "power_on": power_on,
+            "hw_init": hw_init,
+            "identify": identify,
+            "power_off": power_off,
+        },
+    }
 
 
 MB607_FLASH_REPLY = "Running Flash        REV= 0010, RevP1.01 003/09/24"
@@ -263,8 +308,7 @@ class DevicesJsonLoadTests(unittest.TestCase):
             "model",
             "type",
             "serial_parameters",
-            "commands",
-            "response",
+            "sequence",
         )
         for device in _load_definitions()["devices"]:
             for field in required:
@@ -273,18 +317,20 @@ class DevicesJsonLoadTests(unittest.TestCase):
             self.assertIsInstance(device["type"], str)
             self.assertIn("baud_rates", device["serial_parameters"])
             self.assertGreaterEqual(len(device["serial_parameters"]["baud_rates"]), 1)
-            self.assertIn("initialize", device["commands"])
-            self.assertIn("identify", device["commands"])
-            self.assertIn("pause_ms", device["commands"]["initialize"])
-            self.assertIn("pause_ms", device["commands"]["identify"])
-            self.assertIn("regex", device["response"])
-            self.assertIn("device_column", device["response"])
-            self.assertIn("append_response", device["response"])
-            self.assertIsInstance(device["response"]["append_response"], bool)
+            sequence = device["sequence"]
+            for key in ("power_on", "hw_init", "identify", "power_off"):
+                self.assertIn(key, sequence)
+            identify = sequence["identify"]
+            self.assertIsInstance(identify["steps"], list)
+            self.assertIn("regex", identify["pass"])
+            self.assertIn("device_column", identify)
+            self.assertIsInstance(identify["append_response"], bool)
+            self.assertIn(identify["on_fail"], ("stop", "continue"))
+            self.assertIsInstance(identify["retries"], int)
 
     def test_response_regexes_compile(self):
         for device in _load_definitions()["devices"]:
-            pattern = (device.get("response") or {}).get("regex") or ""
+            pattern = (device["sequence"]["identify"]["pass"].get("regex") or "")
             re.compile(pattern)
 
 
@@ -334,11 +380,15 @@ class RegexAndDeviceColumnTests(unittest.TestCase):
     def test_mb607_regex_matches_revp_flash_line(self):
         device = _device_by_model("MB607", baudrate=460800)
         self.assertEqual(
-            device["response"]["regex"],
+            device["sequence"]["identify"]["pass"]["regex"],
             r"RevP(?P<revision>\d+\.\d+)\s+(?P<date>\d+/\d+/\d+)",
         )
-        self.assertEqual(device["response"]["device_column"], "Revision {revision}")
-        match = re.search(device["response"]["regex"], MB607_FLASH_REPLY)
+        self.assertEqual(
+            device["sequence"]["identify"]["device_column"], "Revision {revision}"
+        )
+        match = re.search(
+            device["sequence"]["identify"]["pass"]["regex"], MB607_FLASH_REPLY
+        )
         self.assertIsNotNone(match)
         self.assertEqual(match.group("revision"), "1.01")
         self.assertEqual(
@@ -352,7 +402,9 @@ class RegexAndDeviceColumnTests(unittest.TestCase):
 
     def test_sim7080_regex_fills_model_and_label_is_manufacturer_model(self):
         device = _device_by_model("SIM7080")
-        match = re.search(device["response"]["regex"], "SIMCOM_SIM7080")
+        match = re.search(
+            device["sequence"]["identify"]["pass"]["regex"], "SIMCOM_SIM7080"
+        )
         self.assertIsNotNone(match)
         self.assertEqual(match.group("model"), "SIM7080")
         self.assertEqual(
@@ -367,7 +419,7 @@ class RegexAndDeviceColumnTests(unittest.TestCase):
     def test_hmp4040_regex_named_groups(self):
         device = _device_by_model("HMP4040")
         match = re.search(
-            device["response"]["regex"],
+            device["sequence"]["identify"]["pass"]["regex"],
             "Rohde & Schwarz, HMP4040, 12345, 2.0",
         )
         self.assertIsNotNone(match)
@@ -384,7 +436,7 @@ class RegexAndDeviceColumnTests(unittest.TestCase):
 
     def test_empty_regex_is_skipped_the_same_way_identify_does(self):
         device = _device_by_model("S-Woom32")
-        pattern = (device.get("response") or {}).get("regex") or ""
+        pattern = device["sequence"]["identify"]["pass"].get("regex") or ""
         self.assertEqual(pattern, "")
         # An empty pattern would match anything; the app therefore skips it.
         self.assertFalse(bool(pattern))
@@ -604,22 +656,13 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
     def test_empty_controllers_are_tried_on_any_port(self):
         empty = {
             "devices": [
-                {
-                    "controllers": [],
-                    "manufacturer": "Any",
-                    "model": "Box",
-                    "serial_parameters": {
-                        "baud_rates": [9600],
-                        "parity": "N",
-                        "stopbits": 1,
-                        "bytesize": 8,
-                    },
-                    "commands": {
-                        "initialize": {"message": "", "pause_ms": 0},
-                        "identify": {"message": "I\r", "pause_ms": 0},
-                    },
-                    "response": {"regex": "HELLO", "device_column": "{model}"},
-                }
+                _sequence_device(
+                    manufacturer="Any",
+                    model="Box",
+                    controllers=[],
+                    baud_rates=[9600],
+                    identify=_identify_step("I\r", "HELLO", pause_ms=0),
+                )
             ]
         }
         FakeSerial.response = b"HELLO"
@@ -765,7 +808,7 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
         empty = _device_by_model("S-Woom32")
         self.assertFalse(app._probe_open_port(ser, empty))
 
-    def test_old_schema_definitions_still_identify(self):
+    def test_old_format_does_not_identify_or_crash(self):
         old = {
             "devices": [
                 {
@@ -791,8 +834,9 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
         }
         FakeSerial.response = b"RevPK1.23 01/15/24"
         label, baud = self._identify("COM5", "4292", definitions=old)
-        self.assertEqual(label, "Revision 1.23 01/15/24")
-        self.assertEqual(baud, 115200)
+        self.assertIsNone(label)
+        self.assertIsNone(baud)
+        self.assertEqual(FakeSerial.instances, [])
 
     def test_identify_sleeps_pause_ms(self):
         FakeSerial.response = b"SIMCOM_SIM7080"
@@ -921,38 +965,20 @@ class ScanLogLayoutTests(FakeSerialTests):
         self.assertFalse(any("FOUND" in line or "Trying " in line for line in logs))
 
     def test_match_stops_further_bauds_but_still_logs_later_devices(self):
-        first = {
-            "manufacturer": "First",
-            "model": "A",
-            "controllers": [{"vid": "0x10C4", "pid": "0xEA60"}],
-            "serial_parameters": {
-                "baud_rates": [460800, 115200],
-                "parity": "N",
-                "stopbits": 1,
-                "bytesize": 8,
-            },
-            "commands": {
-                "initialize": {"message": "", "pause_ms": 0},
-                "identify": {"message": "A\r", "pause_ms": 0},
-            },
-            "response": {"regex": "HELLO", "device_column": "{model}"},
-        }
-        second = {
-            "manufacturer": "Second",
-            "model": "B",
-            "controllers": [{"vid": "0x10C4", "pid": "0xEA60"}],
-            "serial_parameters": {
-                "baud_rates": [9600],
-                "parity": "N",
-                "stopbits": 1,
-                "bytesize": 8,
-            },
-            "commands": {
-                "initialize": {"message": "", "pause_ms": 0},
-                "identify": {"message": "B\r", "pause_ms": 0},
-            },
-            "response": {"regex": "WORLD", "device_column": "{model}"},
-        }
+        first = _sequence_device(
+            manufacturer="First",
+            model="A",
+            controllers=[{"vid": "0x10C4", "pid": "0xEA60"}],
+            baud_rates=[460800, 115200],
+            identify=_identify_step("A\r", "HELLO"),
+        )
+        second = _sequence_device(
+            manufacturer="Second",
+            model="B",
+            controllers=[{"vid": "0x10C4", "pid": "0xEA60"}],
+            baud_rates=[9600],
+            identify=_identify_step("B\r", "WORLD"),
+        )
         app = _bare_app()
         app._log_cont = MagicMock()
         FakeSerial.response = b"HELLO"
@@ -1006,22 +1032,13 @@ class ScanLogLayoutTests(FakeSerialTests):
         self.assertEqual(logs[-1], DEVICE_SCAN_DONE)
 
     def test_no_usb_id_port_header_and_any_controller(self):
-        empty = {
-            "manufacturer": "Any",
-            "model": "Box",
-            "controllers": [],
-            "serial_parameters": {
-                "baud_rates": [9600],
-                "parity": "N",
-                "stopbits": 1,
-                "bytesize": 8,
-            },
-            "commands": {
-                "initialize": {"message": "", "pause_ms": 0},
-                "identify": {"message": "I\r", "pause_ms": 0},
-            },
-            "response": {"regex": "HELLO", "device_column": "{model}"},
-        }
+        empty = _sequence_device(
+            manufacturer="Any",
+            model="Box",
+            controllers=[],
+            baud_rates=[9600],
+            identify=_identify_step("I\r", "HELLO"),
+        )
         port = MagicMock(device="COM9", vid=None, pid=None)
         app = self._scan_app(
             [("Available", "COM9", "Unknown", None, "mystery", None)],
@@ -1923,240 +1940,6 @@ class DevicePickAndHandoffTests(unittest.TestCase):
                 "flow_control": ("None", "xOff/xOn"),
             },
         )
-
-
-class DeviceEditorLoadTests(unittest.TestCase):
-    def _editor(self, path):
-        editor = DeviceEditorApp.__new__(DeviceEditorApp)
-        editor.json_file = path
-        return editor
-
-    def test_load_devices_reads_repo_devices_json(self):
-        devices = self._editor(str(DEVICES_JSON)).load_devices()
-        self.assertEqual(devices[0]["model"], "SIM7080")
-        self.assertEqual(len(devices), len(_load_definitions()["devices"]))
-
-    def test_load_device_details_fills_port_vid_pid_from_controllers(self):
-        editor = self._editor(str(DEVICES_JSON))
-        editor.devices = editor.load_devices()
-        editor.device_dropdown = MagicMock()
-        editor.device_dropdown.current.return_value = 1  # MB607
-        vid_field = MagicMock()
-        editor.fields = {
-            "Manufacturer": MagicMock(),
-            "Model": MagicMock(),
-            PORT_VID_PID_LABEL: vid_field,
-        }
-        editor.load_device_details()
-        vid_field.insert.assert_called_with(0, "0x10C4:0xEA60, 0x067B:0x2303")
-
-    def test_load_device_details_sets_append_response_checkbox(self):
-        editor = self._editor(str(DEVICES_JSON))
-        editor.devices = editor.load_devices()
-        editor.device_dropdown = MagicMock()
-        editor.device_dropdown.current.return_value = 1  # MB607
-        editor.append_response_var = MagicMock()
-        editor.fields = {
-            "Manufacturer": MagicMock(),
-            "Model": MagicMock(),
-            PORT_VID_PID_LABEL: MagicMock(),
-            "Response Regex": MagicMock(),
-        }
-        editor.load_device_details()
-        editor.append_response_var.set.assert_called_with(True)
-        editor.device_dropdown.current.return_value = 0  # SIM7080
-        editor.load_device_details()
-        editor.append_response_var.set.assert_called_with(False)
-
-    def test_load_device_details_fills_reset_and_initialize_expect(self):
-        editor = self._editor(str(DEVICES_JSON))
-        editor.devices = editor.load_devices()
-        editor.device_dropdown = MagicMock()
-        editor.device_dropdown.current.return_value = 1  # MB607
-        fields = {
-            "Manufacturer": MagicMock(),
-            "Model": MagicMock(),
-            PORT_VID_PID_LABEL: MagicMock(),
-            "Reset Line": MagicMock(),
-            "Run State": MagicMock(),
-            "Reset State": MagicMock(),
-            "Pulse (ms)": MagicMock(),
-            "Wait For": MagicMock(),
-            "Wait For Regex": MagicMock(),
-            "Reset Timeout (ms)": MagicMock(),
-            "Initialize Command": MagicMock(),
-            "Initialize Pause": MagicMock(),
-            "Initialize Expect": MagicMock(),
-            "Initialize Timeout": MagicMock(),
-            "Initialize Steps": MagicMock(),
-            "Identify Command": MagicMock(),
-            "Identify Pause": MagicMock(),
-            "Response Regex": MagicMock(),
-        }
-        editor.fields = fields
-        editor.append_response_var = MagicMock()
-        editor.load_device_details()
-        fields["Reset Line"].set.assert_called_with("DTR")
-        fields["Run State"].set.assert_called_with("High")
-        fields["Reset State"].set.assert_called_with("Low")
-        fields["Pulse (ms)"].insert.assert_called_with(0, "100")
-        fields["Wait For"].insert.assert_called_with(0, MB607_WAIT_FOR)
-        fields["Wait For Regex"].insert.assert_called_with(0, "")
-        fields["Reset Timeout (ms)"].insert.assert_called_with(0, "1000")
-        fields["Initialize Expect"].insert.assert_called_with(0, MB607_EXPECT)
-        fields["Initialize Timeout"].insert.assert_called_with(0, "1000")
-        fields["Initialize Steps"].insert.assert_called_with("1.0", MB607_STEPS_TEXT)
-        editor.device_dropdown.current.return_value = 0  # SIM7080
-        editor.load_device_details()
-        fields["Reset Line"].set.assert_called_with("")
-        fields["Initialize Expect"].insert.assert_called_with(0, "")
-        fields["Initialize Steps"].insert.assert_called_with("1.0", "")
-
-    def test_missing_file_or_key_returns_empty_list(self):
-        self.assertEqual(
-            self._editor(str(ROOT / "no_such_devices.json")).load_devices(),
-            [],
-        )
-        handle, path = tempfile.mkstemp(suffix=".json")
-        os.close(handle)
-        try:
-            with open(path, "w", encoding="utf-8") as out:
-                json.dump({}, out)
-            self.assertEqual(self._editor(path).load_devices(), [])
-        finally:
-            os.unlink(path)
-
-    def test_port_vid_pid_field_round_trip(self):
-        editor = self._editor(str(DEVICES_JSON))
-        editor.fields = {PORT_VID_PID_LABEL: MagicMock()}
-        editor.fields[PORT_VID_PID_LABEL].get.return_value = "0403:6001, 10C4"
-        devices = editor.load_devices()
-        editor.devices = devices
-        editor.device_dropdown = MagicMock()
-        editor.device_dropdown.current.return_value = 0
-        editor.save_devices = MagicMock()
-        editor.fields["Manufacturer"] = MagicMock()
-        editor.fields["Manufacturer"].get.return_value = devices[0]["manufacturer"]
-        editor.fields["Model"] = MagicMock()
-        editor.fields["Model"].get.return_value = devices[0]["model"]
-        for key in (
-            "Baudrate",
-            "Parity",
-            "Stopbits",
-            "Bytesize",
-            "Initialize Command",
-            "Initialize Pause",
-            "Identify Command",
-            "Identify Pause",
-            "Response Regex",
-        ):
-            editor.fields[key] = MagicMock()
-        editor.fields["Baudrate"].get.return_value = "115200"
-        editor.fields["Parity"].get.return_value = "N"
-        editor.fields["Stopbits"].get.return_value = "1"
-        editor.fields["Bytesize"].get.return_value = "8"
-        editor.fields["Initialize Command"].get.return_value = "''"
-        editor.fields["Initialize Pause"].get.return_value = "1"
-        editor.fields["Initialize Expect"] = MagicMock()
-        editor.fields["Initialize Expect"].get.return_value = ""
-        editor.fields["Initialize Timeout"] = MagicMock()
-        editor.fields["Initialize Timeout"].get.return_value = ""
-        editor.fields["Identify Command"].get.return_value = "''"
-        editor.fields["Identify Pause"].get.return_value = "1"
-        editor.fields["Reset Line"] = MagicMock()
-        editor.fields["Reset Line"].get.return_value = ""
-        editor.fields["Run State"] = MagicMock()
-        editor.fields["Run State"].get.return_value = "High"
-        editor.fields["Reset State"] = MagicMock()
-        editor.fields["Reset State"].get.return_value = "Low"
-        editor.fields["Pulse (ms)"] = MagicMock()
-        editor.fields["Pulse (ms)"].get.return_value = ""
-        editor.fields["Wait For"] = MagicMock()
-        editor.fields["Wait For"].get.return_value = ""
-        editor.fields["Wait For Regex"] = MagicMock()
-        editor.fields["Wait For Regex"].get.return_value = ""
-        editor.fields["Initialize Steps"] = MagicMock()
-        editor.fields["Initialize Steps"].get.return_value = ""
-        editor.fields["Reset Timeout (ms)"] = MagicMock()
-        editor.fields["Reset Timeout (ms)"].get.return_value = ""
-        editor.fields["Response Regex"].get.return_value = ""
-        editor.append_response_var = MagicMock()
-        editor.append_response_var.get.return_value = True
-        editor.save_changes()
-        self.assertTrue(devices[0]["response"]["append_response"])
-        self.assertEqual(
-            devices[0]["controllers"],
-            parse_controllers_text("0403:6001, 10C4"),
-        )
-        self.assertNotIn("vendor_ids", devices[0])
-        loaded = devices[0]["controllers"]
-        self.assertEqual(
-            loaded,
-            [{"vid": "0x0403", "pid": "0x6001"}, {"vid": "0x10C4"}],
-        )
-
-    def test_editor_save_round_trips_flow_control(self):
-        folder = Path(tempfile.mkdtemp())
-        path = folder / "devices.json"
-        try:
-            path.write_text(
-                json.dumps(
-                    {
-                        "devices": [
-                            {
-                                "manufacturer": "A",
-                                "model": "DtrBox",
-                                "serial_parameters": {"flow_control": "DTR/DSR"},
-                            },
-                            {
-                                "manufacturer": "A",
-                                "model": "FullBox",
-                                "serial_parameters": {"flow_control": "Full"},
-                            },
-                            {
-                                "manufacturer": "A",
-                                "model": "XonBox",
-                                "serial_parameters": {"flow_control": "xOff/xOn"},
-                            },
-                        ]
-                    }
-                ),
-                encoding="utf-8",
-            )
-            editor = self._editor(str(path))
-            editor.devices = editor.load_devices()
-            by_model = {item["model"]: item for item in editor.devices}
-            self.assertEqual(
-                by_model["DtrBox"]["serial_parameters"]["flow_control"],
-                "DTR/DSR",
-            )
-            self.assertEqual(
-                by_model["FullBox"]["serial_parameters"]["flow_control"],
-                "Full",
-            )
-            self.assertEqual(
-                by_model["XonBox"]["serial_parameters"]["flow_control"],
-                "xOff/xOn",
-            )
-            editor.save_devices()
-            again = json.loads(path.read_text(encoding="utf-8"))
-            saved = {item["model"]: item for item in again["devices"]}
-            self.assertEqual(
-                saved["DtrBox"]["serial_parameters"]["flow_control"],
-                "DTR/DSR",
-            )
-            self.assertEqual(
-                saved["FullBox"]["serial_parameters"]["flow_control"],
-                "Full",
-            )
-            self.assertEqual(
-                saved["XonBox"]["serial_parameters"]["flow_control"],
-                "xOff/xOn",
-            )
-        finally:
-            if path.exists():
-                path.unlink()
-            folder.rmdir()
 
 
 def _header_app(*, in_use=False, scan_ports=False, scan_devices=False):

@@ -15,22 +15,16 @@ from picker_logic import (
     ui_settings_from_device,
 )
 from device_data import (
+    SEQUENCE_KEYS,
     STANDARD_BAUD_RATES,
     baud_rates_for_device,
     baud_rates_for_picker,
-    command_steps,
     connected_device_label,
-    format_init_steps_text,
-    initialize_expect,
-    initialize_steps,
-    parse_init_steps_text,
-    reset_command,
     ttl_level_to_pyserial,
-    controllers_field_text,
     default_baud,
+    default_db9_hardware,
     device_identity_fields,
     device_matches_ids,
-    format_controllers_text,
     format_device_column,
     format_usb_id,
     catalog_identified_labels,
@@ -45,7 +39,6 @@ from device_data import (
     unknown_uart_ic,
     unknown_uart_ic_entry,
     migrate_payload,
-    parse_controllers_text,
     parse_usb_id,
     parse_vid_pid,
     response_append_enabled,
@@ -226,8 +219,28 @@ class UsbIdTests(unittest.TestCase):
         self.assertIsNone(parse_usb_id("Unknown"))
 
 
+def _step(send, regex, retries=0, on_fail="stop", pause_ms=0):
+    return {
+        "steps": [{"send": send, "pause_ms": pause_ms}],
+        "pass": {"regex": regex} if regex else {},
+        "device_column": "{model}",
+        "append_response": False,
+        "retries": retries,
+        "on_fail": on_fail,
+    }
+
+
+def _sequence(power_on=None, hw_init=None, identify=None, power_off=None):
+    return {
+        "power_on": power_on,
+        "hw_init": hw_init,
+        "identify": identify,
+        "power_off": power_off,
+    }
+
+
 class MigrateOldSchemaTests(unittest.TestCase):
-    def test_pause_seconds_become_pause_ms(self):
+    def test_old_commands_format_is_rejected(self):
         migrated, error = migrate_device(
             {
                 "manufacturer": "Old",
@@ -241,23 +254,9 @@ class MigrateOldSchemaTests(unittest.TestCase):
                 "response": {"regex": "X", "device_column": "{model}"},
             }
         )
-        self.assertIsNone(error)
-        self.assertEqual(migrated["commands"]["initialize"]["pause_ms"], 1000)
-        self.assertEqual(migrated["commands"]["identify"]["pause_ms"], 2000)
-        self.assertNotIn("pause", migrated["commands"]["initialize"])
-
-    def test_pause_ms_is_kept_and_old_pause_is_ignored(self):
-        migrated, error = migrate_device(
-            {
-                "commands": {
-                    "initialize": {"message": "A", "pause": 1, "pause_ms": 250},
-                    "identify": {"message": "B", "pause_ms": 10},
-                }
-            }
-        )
-        self.assertIsNone(error)
-        self.assertEqual(migrated["commands"]["initialize"]["pause_ms"], 250)
-        self.assertEqual(migrated["commands"]["identify"]["pause_ms"], 10)
+        self.assertIsNone(migrated)
+        self.assertIn("sequence", error)
+        self.assertIn("old format", error)
 
     def test_single_baudrate_becomes_a_list(self):
         migrated, error = migrate_device(
@@ -289,7 +288,14 @@ class MigrateOldSchemaTests(unittest.TestCase):
         self.assertEqual(migrated["type"], "")
 
     def test_invalid_regex_is_skipped(self):
-        migrated, error = migrate_device({"response": {"regex": "("}})
+        migrated, error = migrate_device(
+            {
+                "model": "Bad",
+                "sequence": _sequence(
+                    identify=_step("I\r", "("),
+                ),
+            }
+        )
         self.assertIsNone(migrated)
         self.assertIn("regex", error)
 
@@ -303,19 +309,41 @@ class MigrateOldSchemaTests(unittest.TestCase):
     def test_append_response_defaults_false_and_keeps_true(self):
         missing, error = migrate_device({"model": "X"})
         self.assertIsNone(error)
-        self.assertFalse(missing["response"]["append_response"])
+        self.assertIsNone(missing["sequence"]["identify"])
         self.assertFalse(response_append_enabled(missing))
         flagged, error = migrate_device(
-            {"model": "Y", "response": {"regex": "X", "append_response": True}}
+            {
+                "model": "Y",
+                "sequence": _sequence(
+                    identify={
+                        "steps": [{"send": "I\r"}],
+                        "pass": {"regex": "X"},
+                        "append_response": True,
+                        "device_column": "{model}",
+                        "retries": 0,
+                        "on_fail": "stop",
+                    }
+                ),
+            }
         )
         self.assertIsNone(error)
-        self.assertTrue(flagged["response"]["append_response"])
+        self.assertTrue(flagged["sequence"]["identify"]["append_response"])
         self.assertTrue(response_append_enabled(flagged))
-        self.assertFalse(
-            migrate_device({"response": {"append_response": "false"}})[0][
-                "response"
-            ]["append_response"]
+        off, error = migrate_device(
+            {
+                "sequence": _sequence(
+                    identify={
+                        "steps": [],
+                        "pass": {},
+                        "append_response": "false",
+                        "retries": 0,
+                        "on_fail": "stop",
+                    }
+                )
+            }
         )
+        self.assertIsNone(error)
+        self.assertFalse(off["sequence"]["identify"]["append_response"])
 
 
 class LoadFileTests(unittest.TestCase):
@@ -357,14 +385,40 @@ class LoadFileTests(unittest.TestCase):
         payload, error = migrate_payload(
             {
                 "devices": [
-                    {"model": "Good", "response": {"regex": "A"}},
-                    {"model": "Bad", "response": {"regex": "("}},
-                    {"model": "Also", "response": {"regex": "B"}},
+                    {"model": "Good", "sequence": _sequence(identify=_step("A", "A"))},
+                    {"model": "Bad", "sequence": _sequence(identify=_step("B", "("))},
+                    {"model": "Also", "sequence": _sequence(identify=_step("C", "B"))},
                 ]
             }
         )
         self.assertIsNone(error)
         self.assertEqual([d["model"] for d in payload["devices"]], ["Good", "Also"])
+
+    def test_all_old_rows_are_a_file_error(self):
+        payload, error = migrate_payload(
+            {
+                "devices": [
+                    {"model": "Old", "commands": {"identify": {"message": "A"}}},
+                ]
+            }
+        )
+        self.assertEqual(payload["devices"], [])
+        self.assertIn("sequence", error)
+        handle, path = tempfile.mkstemp(suffix=".json")
+        os.close(handle)
+        try:
+            with open(path, "w", encoding="utf-8") as out:
+                json.dump(
+                    {"devices": [{"model": "Old", "commands": {"identify": {"message": "I"}}}]},
+                    out,
+                )
+            loaded, load_error = load_device_file(path)
+            self.assertEqual(loaded["devices"], [])
+            self.assertIn("sequence", load_error)
+            self.assertIn("no known devices", load_error)
+            self.assertIn("invalid", load_error)
+        finally:
+            os.unlink(path)
 
 
 class OnDiskSchemaTests(unittest.TestCase):
@@ -374,18 +428,21 @@ class OnDiskSchemaTests(unittest.TestCase):
         for device in data["devices"]:
             self.assertIn("controllers", device)
             self.assertNotIn("vendor_ids", device)
+            self.assertNotIn("commands", device)
+            self.assertNotIn("response", device)
             self.assertIn("baud_rates", device["serial_parameters"])
             self.assertNotIn("baudrate", device["serial_parameters"])
-            identify = device["commands"]["identify"]
-            self.assertIn("pause_ms", identify)
-            self.assertNotIn("pause", identify)
-            init = device["commands"]["initialize"]
-            self.assertNotIn("pause", init)
-            if init.get("steps"):
-                self.assertIsInstance(init["steps"], list)
-                self.assertTrue(init["steps"])
-            else:
-                self.assertIn("pause_ms", init)
+            sequence = device["sequence"]
+            self.assertEqual(tuple(sequence.keys()), SEQUENCE_KEYS)
+            for key in SEQUENCE_KEYS:
+                step = sequence[key]
+                if step is None:
+                    continue
+                self.assertIsInstance(step["steps"], list)
+                self.assertIsInstance(step["pass"], dict)
+                self.assertIsInstance(step["retries"], int)
+                self.assertGreaterEqual(step["retries"], 0)
+                self.assertIn(step["on_fail"], ("stop", "continue"))
             self.assertIsInstance(device.get("type"), str)
             for controller in device["controllers"]:
                 self.assertTrue(str(controller["vid"]).startswith("0x"))
@@ -450,6 +507,7 @@ class BaudAndMatchTests(unittest.TestCase):
             unknown["serial_parameters"]["flow_control"],
             ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
         )
+        self.assertEqual(unknown["hardware"], default_db9_hardware())
 
     def test_known_chip_uses_serial_ports_baud_rates(self):
         chip = {"serial_parameters": {"baud_rates": [9600, 19200]}}
@@ -554,43 +612,6 @@ class BaudAndMatchTests(unittest.TestCase):
         self.assertEqual(payload["devices"][0]["controllers"], [])
 
 
-class ControllerEditorFieldTests(unittest.TestCase):
-    def test_parse_comma_separated_hex_pid_optional(self):
-        self.assertEqual(
-            parse_controllers_text("0403:6001, 10C4"),
-            [{"vid": "0x0403", "pid": "0x6001"}, {"vid": "0x10C4"}],
-        )
-        self.assertEqual(
-            parse_controllers_text("0x0403:0x6001, 0x10C4"),
-            [{"vid": "0x0403", "pid": "0x6001"}, {"vid": "0x10C4"}],
-        )
-        self.assertEqual(parse_controllers_text(""), [])
-        self.assertEqual(parse_controllers_text("   "), [])
-        self.assertEqual(parse_controllers_text(None), [])
-        self.assertEqual(parse_controllers_text("10C4"), [{"vid": "0x10C4"}])
-
-    def test_format_and_parse_round_trip(self):
-        controllers = [{"vid": "0x0403", "pid": "0x6001"}, {"vid": "0x10C4"}]
-        text = format_controllers_text(controllers)
-        self.assertEqual(text, "0x0403:0x6001, 0x10C4")
-        self.assertEqual(parse_controllers_text(text), controllers)
-        self.assertEqual(
-            parse_controllers_text(format_controllers_text(parse_controllers_text("0403:6001, 10C4"))),
-            controllers,
-        )
-        self.assertEqual(format_controllers_text([]), "")
-        self.assertEqual(format_controllers_text(None), "")
-        self.assertEqual(
-            controllers_field_text({"controllers": controllers}),
-            "0x0403:0x6001, 0x10C4",
-        )
-        self.assertEqual(controllers_field_text({"controllers": []}), "")
-        self.assertEqual(
-            controllers_field_text({"vendor_ids": ["0x10C4"]}),
-            "0x10C4",
-        )
-
-
 class DeviceColumnTests(unittest.TestCase):
     def test_template_uses_regex_groups_and_device_fields(self):
         payload, _error = _loaded()
@@ -620,54 +641,56 @@ class DeviceColumnTests(unittest.TestCase):
         device = {"manufacturer": "ESO", "model": "S-Woom32", "response": {"device_column": ""}}
         self.assertEqual(format_device_column(device), "ESO S-Woom32")
 
-    def test_command_steps_skip_empty_and_use_ms(self):
+    def test_shipped_sequences_keep_the_bytes_that_used_to_be_sent(self):
         payload, _error = _loaded()
-        sim = next(d for d in payload["devices"] if d["model"] == "SIM7080")
+        by_model = {d["model"]: d for d in payload["devices"]}
+        sim = by_model["SIM7080"]
+        self.assertIsNone(sim["sequence"]["power_on"])
+        self.assertIsNone(sim["sequence"]["power_off"])
         self.assertEqual(
-            command_steps(sim),
-            [("AT\r", 1.0), ("AT+GMM\r", 2.0)],
+            sim["sequence"]["hw_init"]["steps"],
+            [{"send": "AT\r", "pause_ms": 1000}],
         )
-        hmp = next(d for d in payload["devices"] if d["model"] == "HMP4040")
-        self.assertEqual(command_steps(hmp), [("*idn?\r", 1.0)])
-
-    def test_mb607_reset_and_expect_load_others_default_absent(self):
-        payload, _error = _loaded()
-        mb607 = next(d for d in payload["devices"] if d["model"] == "MB607")
-        reset = reset_command(mb607)
-        self.assertEqual(reset["line"], "DTR")
-        self.assertEqual(reset["run_state"], "High")
-        self.assertEqual(reset["reset_state"], "Low")
-        self.assertEqual(reset["pulse_ms"], 100)
-        self.assertEqual(reset["wait_for"], "Press CR key for command Debug Mode")
-        self.assertEqual(reset["timeout_ms"], 1000)
-        self.assertNotIn("wait_for_regex", reset)
-        self.assertEqual(initialize_expect(mb607), ("Enter Command", 1000))
+        self.assertEqual(sim["sequence"]["hw_init"]["retries"], 0)
         self.assertEqual(
-            mb607["commands"]["initialize"]["steps"],
-            [
-                {"pause_ms": 10},
-                {"send": "\r"},
-                {"pause_ms": 10},
-                {"send": "debug\r"},
-                {"pause_ms": 10},
-                {"send": "\r"},
-                {"pause_ms": 100},
-            ],
-        )
-        sim = next(d for d in payload["devices"] if d["model"] == "SIM7080")
-        self.assertIsNone(reset_command(sim))
-        self.assertEqual(initialize_expect(sim), (None, 0))
-        self.assertEqual(
-            command_steps(mb607, keys=("identify",)),
-            [("I\r", 1.0)],
+            sim["sequence"]["identify"]["steps"],
+            [{"send": "AT+GMM\r", "pause_ms": 2000}],
         )
         self.assertEqual(
-            format_init_steps_text(initialize_steps(mb607)),
-            "wait 10\nsend \\r\nwait 10\nsend debug\\r\nwait 10\nsend \\r\nwait 100",
+            sim["sequence"]["identify"]["pass"]["regex"],
+            "SIMCOM_(?P<model>SIM7080)",
+        )
+        hmp = by_model["HMP4040"]
+        self.assertEqual(hmp["sequence"]["hw_init"]["steps"], [{"pause_ms": 1000}])
+        self.assertEqual(
+            hmp["sequence"]["identify"]["steps"],
+            [{"send": "*idn?\r", "pause_ms": 1000}],
+        )
+        swoom = by_model["S-Woom32"]
+        self.assertEqual(
+            swoom["sequence"]["hw_init"]["steps"],
+            [{"send": "", "pause_ms": 1000}],
         )
         self.assertEqual(
-            parse_init_steps_text(format_init_steps_text(initialize_steps(mb607))),
-            initialize_steps(mb607),
+            swoom["sequence"]["identify"]["steps"],
+            [{"send": "", "pause_ms": 1000}],
+        )
+        self.assertEqual(swoom["sequence"]["identify"]["pass"]["regex"], "")
+        mb607 = by_model["MB607"]
+        pulse = mb607["sequence"]["hw_init"]["steps"][0]
+        self.assertEqual(pulse["pulse"], "DTR")
+        self.assertEqual(pulse["run_state"], "High")
+        self.assertEqual(pulse["reset_state"], "Low")
+        self.assertEqual(pulse["pulse_ms"], 100)
+        self.assertEqual(pulse["expect"], "Press CR key for command Debug Mode")
+        self.assertEqual(pulse["timeout_ms"], 1000)
+        self.assertEqual(mb607["sequence"]["hw_init"]["pass"]["expect"], "Enter Command")
+        self.assertEqual(mb607["sequence"]["hw_init"]["pass"]["timeout_ms"], 1000)
+        self.assertEqual(mb607["sequence"]["hw_init"]["retries"], 3)
+        self.assertEqual(mb607["sequence"]["identify"]["retries"], 3)
+        self.assertEqual(
+            mb607["sequence"]["identify"]["steps"],
+            [{"send": "I\r", "pause_ms": 1000}],
         )
 
     def test_ttl_level_to_pyserial_high_low(self):
@@ -739,6 +762,8 @@ class SerialPortsFileTests(unittest.TestCase):
             reread["serial_ports"][0]["serial_parameters"]["flow_control"],
             ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
         )
+        self.assertEqual(reread["serial_ports"][0]["hardware"], default_db9_hardware())
+        self.assertNotIn("signal_lines", reread["serial_ports"][0])
         self.assertEqual(format_usb_id(0), "0x0000")
         os.unlink(created)
         os.rmdir(created.parent)
@@ -807,6 +832,22 @@ class SerialPortsFileTests(unittest.TestCase):
         self.assertEqual(unknown_uart_ic_entry()["manufacturer"], "Unknown")
         self.assertEqual(unknown_uart_ic([unknown_uart_ic_entry()])["model"], "Port")
 
+    def test_every_entry_has_the_default_db9_block_and_no_signal_lines(self):
+        with open(SERIAL_PORTS_JSON, encoding="utf-8") as handle:
+            raw = json.load(handle)
+        expected = default_db9_hardware()
+        self.assertEqual(len(raw["serial_ports"]), 4)
+        for entry in raw["serial_ports"]:
+            self.assertEqual(entry["hardware"], expected, msg=entry["model"])
+            self.assertNotIn("signal_lines", entry)
+            self.assertNotIn("voltages", entry.get("hardware", {}))
+            self.assertEqual(entry["hardware"]["total_pins"], 9)
+            self.assertEqual(entry["hardware"]["interfaces"], ["DB9-Male"])
+            self.assertEqual(
+                [pin["signal"] for pin in entry["hardware"]["pins"]],
+                ["DCD", "RXD", "TXD", "DTR", "GND", "DSR", "RTS", "CTS", "RI"],
+            )
+
 
 class DevicesInfoFileTests(unittest.TestCase):
     def test_shipped_file_covers_every_devices_json_model(self):
@@ -820,6 +861,25 @@ class DevicesInfoFileTests(unittest.TestCase):
         mb607 = match_device_info(info["devices"], "MUX Wiring", "MB607")
         self.assertEqual(mb607["type"], "Body Control Module")
         self.assertEqual(mb607["hardware"]["interfaces"], ["SIP-Male"])
+        self.assertEqual(mb607["hardware"]["total_pins"], 8)
+        self.assertEqual(
+            [(pin["signal"], pin["pin"], pin["voltage"], pin["current"]) for pin in mb607["hardware"]["pins"]],
+            [
+                ("TX", 1, "3.3", "20m"),
+                ("RX", 2, "3.3", "20m"),
+                ("GND", 3, "0.0", "100m"),
+                ("PWR", 4, "5.0", "100m"),
+                ("nRST", 5, "3.3", "1m"),
+                ("NA", 6, "NA", "NA"),
+                ("NA", 7, "NA", "NA"),
+                ("CH08", 8, "12.6", "50m"),
+            ],
+        )
+        self.assertNotIn("voltages", mb607["hardware"])
+        for model in ("SIM7080", "HMP4040", "S-Woom32"):
+            entry = next(item for item in info["devices"] if item["model"] == model)
+            self.assertIn("hardware", entry)
+            self.assertIsNone(entry["hardware"])
         self.assertIsNone(match_device_info(info["devices"], "MUX Wiring", "nope"))
 
     def test_missing_and_invalid_files(self):
@@ -900,13 +960,14 @@ class DevicesInfoFileTests(unittest.TestCase):
             len("MUX Wiring MB607 Body Control Module - Revision 1.01"),
         )
         mb607 = next(d for d in devices["devices"] if d["model"] == "MB607")
-        self.assertTrue(mb607["response"]["append_response"])
+        self.assertTrue(mb607["sequence"]["identify"]["append_response"])
         self.assertEqual(sample_device_column(mb607), "Revision 1.01")
         for device in devices["devices"]:
             if device["model"] == "MB607":
                 continue
+            identify = device["sequence"]["identify"] or {}
             self.assertFalse(
-                device["response"]["append_response"],
+                identify.get("append_response", False),
                 msg=device["model"],
             )
 

@@ -14,6 +14,21 @@
         "parity": ["None", "Odd", "Even", "Mark", "Space"],
         "flow_control": ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"]
       },
+      "hardware": {
+        "total_pins": 9,
+        "interfaces": ["DB9-Male"],
+        "pins": [
+          {"signal": "DCD", "pin": 1, "voltage": "±12", "current": "NA"},
+          {"signal": "RXD", "pin": 2, "voltage": "±12", "current": "NA"},
+          {"signal": "TXD", "pin": 3, "voltage": "±12", "current": "NA"},
+          {"signal": "DTR", "pin": 4, "voltage": "±12", "current": "NA"},
+          {"signal": "GND", "pin": 5, "voltage": "0.0", "current": "NA"},
+          {"signal": "DSR", "pin": 6, "voltage": "±12", "current": "NA"},
+          {"signal": "RTS", "pin": 7, "voltage": "±12", "current": "NA"},
+          {"signal": "CTS", "pin": 8, "voltage": "±12", "current": "NA"},
+          {"signal": "RI", "pin": 9, "voltage": "±12", "current": "NA"}
+        ]
+      },
       "documents": {
         "note_short": "Null fallback for ports with no VID:PID match or no USB IDs. Never used as a real 0000:0000 chip match."
       }
@@ -33,9 +48,19 @@
         "flow_control": ["None", "RTS/CTS", "XON/XOFF"]
       },
       "hardware": {
-        "voltages": ["3.3V", "5.0V"],
-        "signal_voltages": ["3.3V", "5.0V"],
-        "signal_lines": ["TX", "RX", "RTS", "CTS", "DTR", "DSR", "DCD", "RI", "GND"]
+        "total_pins": 9,
+        "interfaces": ["DB9-Male"],
+        "pins": [
+          {"signal": "DCD", "pin": 1, "voltage": "±12", "current": "NA"},
+          {"signal": "RXD", "pin": 2, "voltage": "±12", "current": "NA"},
+          {"signal": "TXD", "pin": 3, "voltage": "±12", "current": "NA"},
+          {"signal": "DTR", "pin": 4, "voltage": "±12", "current": "NA"},
+          {"signal": "GND", "pin": 5, "voltage": "0.0", "current": "NA"},
+          {"signal": "DSR", "pin": 6, "voltage": "±12", "current": "NA"},
+          {"signal": "RTS", "pin": 7, "voltage": "±12", "current": "NA"},
+          {"signal": "CTS", "pin": 8, "voltage": "±12", "current": "NA"},
+          {"signal": "RI", "pin": 9, "voltage": "±12", "current": "NA"}
+        ]
       },
       "documents": {
         "note_short": "USB to UART bridge. Matches Eric's COM3 (FTDI USB Serial Port, serial A506MYFVA, driver FTSER2K)."
@@ -56,7 +81,19 @@
         "flow_control": ["None", "RTS/CTS", "XON/XOFF"]
       },
       "hardware": {
-        "signal_lines": ["TX", "RX", "RTS", "CTS", "DTR", "DSR", "DCD", "RI", "GND"]
+        "total_pins": 9,
+        "interfaces": ["DB9-Male"],
+        "pins": [
+          {"signal": "DCD", "pin": 1, "voltage": "±12", "current": "NA"},
+          {"signal": "RXD", "pin": 2, "voltage": "±12", "current": "NA"},
+          {"signal": "TXD", "pin": 3, "voltage": "±12", "current": "NA"},
+          {"signal": "DTR", "pin": 4, "voltage": "±12", "current": "NA"},
+          {"signal": "GND", "pin": 5, "voltage": "0.0", "current": "NA"},
+          {"signal": "DSR", "pin": 6, "voltage": "±12", "current": "NA"},
+          {"signal": "RTS", "pin": 7, "voltage": "±12", "current": "NA"},
+          {"signal": "CTS", "pin": 8, "voltage": "±12", "current": "NA"},
+          {"signal": "RI", "pin": 9, "voltage": "±12", "current": "NA"}
+        ]
       },
       "documents": {
         "note_short": "USB to UART bridge. Matches Eric's COM8 (Prolific USB-to-Serial Comm Port, driver ser2pl_1)."
@@ -77,7 +114,19 @@
         "flow_control": ["None", "RTS/CTS", "XON/XOFF"]
       },
       "hardware": {
-        "signal_lines": ["TX", "RX", "RTS", "CTS", "DTR", "DSR", "DCD", "GND"]
+        "total_pins": 9,
+        "interfaces": ["DB9-Male"],
+        "pins": [
+          {"signal": "DCD", "pin": 1, "voltage": "±12", "current": "NA"},
+          {"signal": "RXD", "pin": 2, "voltage": "±12", "current": "NA"},
+          {"signal": "TXD", "pin": 3, "voltage": "±12", "current": "NA"},
+          {"signal": "DTR", "pin": 4, "voltage": "±12", "current": "NA"},
+          {"signal": "GND", "pin": 5, "voltage": "0.0", "current": "NA"},
+          {"signal": "DSR", "pin": 6, "voltage": "±12", "current": "NA"},
+          {"signal": "RTS", "pin": 7, "voltage": "±12", "current": "NA"},
+          {"signal": "CTS", "pin": 8, "voltage": "±12", "current": "NA"},
+          {"signal": "RI", "pin": 9, "voltage": "±12", "current": "NA"}
+        ]
       },
       "documents": {
         "note_short": "Catalog entry for the MB607's CP210x adapter (VID 0x10C4, PID 0xEA60). Not on Eric's PC at the Nov 25 scan."
