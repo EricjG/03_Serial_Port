@@ -70,7 +70,9 @@ _PROBE = textwrap.dedent(
     root = tk.Tk()
     root.withdraw()
     app = SerialPortApp(root)
-    root.update_idletasks()
+    # A withdrawn window on Windows reports a minsize from before layout.
+    root.deiconify()
+    root.update()
     default_size = geom_size(root)
     min_w, min_h = root.minsize()
     root.destroy()
@@ -166,17 +168,27 @@ _PROBE = textwrap.dedent(
         else:
             app.device_scan_var.set(False)
 
+    def popup_open():
+        win = app._settings_dialog
+        return win is not None and win.winfo_exists()
+
     def expect_popup(sequence):
         close_popup(app, root)
-        app.settings_summary.configure(state="readonly")
+        field = app.settings_summary
+        field.configure(state="readonly")
         # focus_force: destroying the grabbed popup drops focus, and a
         # generated key is delivered only to the focused widget.
-        app.settings_summary.focus_force()
+        field.focus_force()
         root.update()
-        app.settings_summary.event_generate(sequence)
+        field.event_generate(sequence)
         root.update()
-        win = app._settings_dialog
-        if win is None or not win.winfo_exists():
+        if not popup_open():
+            # Windows Tk does not deliver a bare <KP_Enter> generate. A
+            # KeyPress with that keysym is what the binding actually matches.
+            keysym = sequence.strip("<>").split("-")[-1]
+            field.event_generate("<KeyPress>", keysym=keysym)
+            root.update()
+        if not popup_open():
             note(f"{sequence} did not open Port Settings")
 
     expect_popup("<Return>")
@@ -197,11 +209,21 @@ _PROBE = textwrap.dedent(
         close_popup(app, root)
     app.settings_summary.configure(state="readonly")
 
-    if str(app._automated_title.cget("text")) != "Automated":
-        note(f"idle label {app._automated_title.cget('text')!r} != 'Automated'")
+    scanning = "Automated   Scanning system Ports"
+    if str(app._automated_title.cget("text")) != scanning:
+        note(
+            f"Scan Ports checked should keep the scanning title, "
+            f"got {app._automated_title.cget('text')!r}"
+        )
+    app._set_automated_scanning(False)
+    root.update()
+    if str(app._automated_title.cget("text")) != scanning:
+        note(
+            f"title flickered off between passes: {app._automated_title.cget('text')!r}"
+        )
     app._set_automated_scanning(True)
     root.update()
-    if str(app._automated_title.cget("text")) != "Automated   Scanning system Ports":
+    if str(app._automated_title.cget("text")) != scanning:
         note(f"scanning label {app._automated_title.cget('text')!r}")
     devices, _err = load_device_file("devices.json")
     mb607 = next(item for item in devices["devices"] if item.get("model") == "MB607")
@@ -216,8 +238,24 @@ _PROBE = textwrap.dedent(
         note("probe end did not return to the scanning label")
     app._set_automated_scanning(False)
     root.update()
-    if str(app._automated_title.cget("text")) != "Automated":
-        note("label did not return to Automated")
+    if str(app._automated_title.cget("text")) != scanning:
+        note("probe end did not return to the steady scanning title")
+    app.auto_port_scan_var.set(False)
+    app.device_scan_var.set(True)
+    app._publish_automated_label()
+    root.update()
+    if str(app._automated_title.cget("text")) != scanning:
+        note(
+            f"Scan Devices alone should keep the scanning title, "
+            f"got {app._automated_title.cget('text')!r}"
+        )
+    app.device_scan_var.set(False)
+    app._publish_automated_label()
+    root.update()
+    if str(app._automated_title.cget("text")) != "Automated  All Scans are off":
+        note(f"both boxes off: {app._automated_title.cget('text')!r}")
+    if "Automated" == str(app._automated_title.cget("text")):
+        note("plain Automated is still shown")
 
     class Boom:
         def close(self):

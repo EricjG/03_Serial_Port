@@ -65,7 +65,6 @@ from picker_logic import (
     DEVICE_STATUS_UNIDENTIFIED,
     AUTOMATED_SCANNING_LABEL,
     AUTOMATED_SCANS_OFF_LABEL,
-    AUTOMATED_TITLE,
     apply_device_pick,
     apply_header_button_click,
     automated_identifying_label,
@@ -972,11 +971,8 @@ class SerialPortApp:
             self._tree_header_clip, bg=UI_HEADER, width=18
         )
         self._tree_header_scroll_pad.place(relx=1.0, rely=0, anchor="ne", relheight=1)
-        self._tree_header.update_idletasks()
-        label_h = max(
-            int(label.winfo_reqheight() or 1) for label in self._tree_header_labels
-        )
-        self._tree_header_clip.configure(height=max(label_h, 1))
+        self._apply_header_clip_height()
+        self._fit_tree_host()
 
         tree_host = self._outline_box(parent, bg="#FFFFFF")
         tree_host.configure(height=UI_CONTROL_H * UI_TREE_MIN_ROWS)
@@ -1156,6 +1152,24 @@ class SerialPortApp:
         finally:
             self._in_tree_xscroll = False
 
+    def _header_row_px(self):
+        """Header strip height. Font metrics, not a label that has not been mapped yet."""
+        try:
+            return max(int(self._label_font.metrics("linespace")) + 6, 18)
+        except (tk.TclError, TypeError, ValueError):
+            return UI_CONTROL_H
+
+    def _apply_header_clip_height(self):
+        clip = getattr(self, "_tree_header_clip", None)
+        if clip is None:
+            return
+        height = self._header_row_px()
+        try:
+            if int(clip.cget("height") or 0) != height:
+                clip.configure(height=height)
+        except tk.TclError:
+            return
+
     def _scroll_tree_header(self, first=0.0):
         header = getattr(self, "_tree_header", None)
         tree = getattr(self, "tree", None)
@@ -1165,8 +1179,17 @@ class SerialPortApp:
             total = 0
             for col in self._tree_cols:
                 total += int(tree.column(col, "width"))
-            offset = int(round(float(first) * total))
-            header.place(x=-offset, y=0, anchor="nw")
+            offset = int(round(float(first) * max(total, 1)))
+            height = self._header_row_px()
+            self._apply_header_clip_height()
+            header.place(
+                x=-offset,
+                y=0,
+                anchor="nw",
+                height=height,
+                width=max(total, 1),
+            )
+            header.lift()
         except (tk.TclError, TypeError, ValueError):
             return
 
@@ -1198,11 +1221,13 @@ class SerialPortApp:
             return
         try:
             row_h = self._tree_row_height()
-            bar = getattr(self, "_tree_xscrollbar", None)
-            bar_h = self._tree_hbar_height() if bar is not None and bar.winfo_ismapped() else 0
+            # The host height always reserves the horizontal bar, mapped or not.
+            # Counting those pixels as a row made Windows show 3 rows at the minimum.
             inner = max(
                 row_h,
-                int(host.winfo_height()) - self._tree_host_outline_px() - bar_h,
+                int(host.winfo_height())
+                - self._tree_host_outline_px()
+                - self._tree_hbar_height(),
             )
             rows = max(UI_TREE_MIN_ROWS, inner // row_h)
             if int(str(tree.cget("height") or 0)) != rows:
@@ -1293,15 +1318,7 @@ class SerialPortApp:
             if sw < 2:
                 sw = 18
             self._tree_header_scroll_pad.configure(width=sw)
-            clip = getattr(self, "_tree_header_clip", None)
-            if clip is not None and self._tree_header_labels:
-                self._tree_header.update_idletasks()
-                label_h = max(
-                    int(label.winfo_reqheight() or 0)
-                    for label in self._tree_header_labels
-                )
-                if label_h > 1 and int(clip.cget("height") or 0) != label_h:
-                    clip.configure(height=label_h)
+            self._tree_header_scroll_pad.lift()
             first, _last = self.tree.xview()
             self._scroll_tree_header(first)
         except tk.TclError:
@@ -1398,7 +1415,7 @@ class SerialPortApp:
         """Automated title left; checkbox-on-button controls right-aligned, 16px apart."""
         self._automated_title = tk.Label(
             parent,
-            text=AUTOMATED_TITLE,
+            text=self._automated_label_text(),
             bg=UI_HEADER,
             fg="#000000",
             font=self._font_title,
@@ -1521,6 +1538,9 @@ class SerialPortApp:
         )
         settings_wrap.pack(anchor="w")
         self.settings_summary.bind("<Button-1>", self._on_settings_field_click)
+        # KeyPress covers Enter, numpad Enter, and Space, including Windows
+        # where a synthetic <KP_Enter> is not the same sequence as KeyPress.
+        self.settings_summary.bind("<KeyPress>", self._on_settings_field_key)
         for sequence in ("<Return>", "<KP_Enter>", "<space>"):
             self.settings_summary.bind(sequence, self._on_settings_field_key)
         self._trace_select_inputs()
@@ -2156,16 +2176,26 @@ class SerialPortApp:
             return False
 
     def _automated_label_text(self):
+        """Steady scan title while either scan box is on. No plain 'Automated'.
+
+        A device-only repeat does not re-list OS ports; it probes the ports
+        already shown. The title still stays on the scanning sentence while
+        that box is checked, then returns to it after an identify probe.
+        A one-shot scan uses the same sentence for the pass, then 'All Scans
+        are off' when both boxes are unchecked.
+        """
         identifying = getattr(self, "_automated_identifying", None)
         if identifying:
             return identifying
-        if getattr(self, "_automated_scanning", False):
-            return AUTOMATED_SCANNING_LABEL
         ports_on = self._checkbox_is_on(getattr(self, "auto_port_scan_var", None))
         devices_on = self._checkbox_is_on(getattr(self, "device_scan_var", None))
-        if not ports_on and not devices_on:
-            return AUTOMATED_SCANS_OFF_LABEL
-        return AUTOMATED_TITLE
+        if (
+            ports_on
+            or devices_on
+            or getattr(self, "_automated_scanning", False)
+        ):
+            return AUTOMATED_SCANNING_LABEL
+        return AUTOMATED_SCANS_OFF_LABEL
 
     def _publish_automated_label(self):
         text = self._automated_label_text()

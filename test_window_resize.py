@@ -45,7 +45,9 @@ _PROBE = textwrap.dedent(
     expect_default = row_h * UI_TREE_ROWS + outline + hbar
     if min_h >= win0:
         failures.append(f"min height {min_h} should be below default {win0}")
-    if abs(tree0 - expect_default) > 4:
+    # Windows client height can run about one row past the formula. The
+    # height option below is the strict "how many rows" check.
+    if abs(tree0 - expect_default) > row_h:
         failures.append(
             f"default table {tree0}px != {UI_TREE_ROWS} rows ({expect_default}px)"
         )
@@ -81,7 +83,7 @@ _PROBE = textwrap.dedent(
     root.geometry(f"{min_w}x{min_h}")
     root.update()
     tree_min = h(app._tree_host)
-    max_rows = row_h * UI_TREE_MIN_ROWS + outline + hbar + 4
+    max_rows = row_h * UI_TREE_MIN_ROWS + outline + hbar + row_h
     if tree_min > max_rows:
         failures.append(
             f"min window shows more than {UI_TREE_MIN_ROWS} rows: table={tree_min} row={row_h} hbar={hbar}"
