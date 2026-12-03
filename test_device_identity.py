@@ -773,6 +773,84 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
             [_device_line(mb607, 460800, "8N1", "9999", skipped_vid_pid=True)],
         )
 
+    def test_identifying_label_only_while_a_port_is_actually_probed(self):
+        app = _bare_app()
+        app._log_cont = MagicMock()
+        app._automated_scanning = True
+        app._automated_identifying = None
+        app._automated_title = MagicMock()
+        app.root = MagicMock()
+        app.root.after.side_effect = lambda _delay, fn, *args: fn(*args)
+        seen = []
+        mb607 = _device_by_model("MB607")
+        original_init = FakeSerial.__init__
+
+        def init(self, port=None, **kwargs):
+            original_init(self, port, **kwargs)
+            seen.append(app._automated_identifying)
+
+        def run(vendor_id, devices):
+            seen.clear()
+            app._automated_title.configure.reset_mock()
+            FakeSerial.instances = []
+            FakeSerial.response = b""
+            with patch.object(FakeSerial, "__init__", init), patch(
+                "serial_port_app.serial.Serial", FakeSerial
+            ), patch("serial_port_app.time.sleep"):
+                app._identify_device_with_defs("COM4", vendor_id, {"devices": devices})
+
+        run("9999", [mb607])
+        self.assertEqual(seen, [])
+        self.assertEqual(FakeSerial.instances, [])
+        self.assertIsNone(app._automated_identifying)
+        self.assertFalse(app._automated_title.configure.called)
+
+        run(None, [mb607])
+        self.assertEqual(seen, [])
+        self.assertEqual(FakeSerial.instances, [])
+
+        run("0x10C4:0xEA60", [mb607])
+        self.assertEqual(
+            [text.split(" at ")[-1] for text in seen],
+            ["460,800", "115,200"],
+        )
+        for text in seen:
+            self.assertTrue(text.startswith("Automated  Identifying Device "))
+            self.assertIn("MUX Wiring MB607", text)
+            self.assertIn("COM 4", text)
+            self.assertFalse(text.startswith("Automated   Identifying"))
+        self.assertIsNone(app._automated_identifying)
+        shown = [
+            call.kwargs.get("text")
+            for call in app._automated_title.configure.call_args_list
+        ]
+        self.assertIn(
+            "Automated  Identifying Device MUX Wiring MB607 on COM 4 at 460,800",
+            shown,
+        )
+        self.assertEqual(shown[-1], "Automated   Scanning system Ports")
+
+        any_device = {
+            "manufacturer": "Any",
+            "model": "Box",
+            "controllers": [],
+            "serial_parameters": {
+                "baud_rates": [9600],
+                "parity": "N",
+                "stopbits": 1,
+                "bytesize": 8,
+            },
+            "commands": {
+                "initialize": {"message": "", "pause_ms": 0},
+                "identify": {"message": "I\r", "pause_ms": 0},
+            },
+            "response": {"regex": "NOPE"},
+        }
+        run(None, [any_device])
+        self.assertEqual(len(seen), 1)
+        self.assertIn("Any Box", seen[0])
+        self.assertIn("9,600", seen[0])
+
     def test_device_allowed_on_port_follows_controller_rule(self):
         app = _bare_app()
         app.port_data = [("Open", "COM3", "0x0403:0x6001", None, "FTDI", None)]
@@ -1188,6 +1266,23 @@ class OpenPortScanSkipTests(unittest.TestCase):
         self.assertEqual(logs[1], f"  {SCAN_SKIPPED_OPEN}")
         self.assertFalse(any("held open" in line for line in logs))
 
+    def test_unplugged_open_port_closes_cleanly(self):
+        app = self._open_app()
+
+        class Boom:
+            def close(self):
+                raise SerialException("device removed")
+
+        app._open_serial = Boom()
+        app._held_port = "COM8"
+        app._ports_opened = {"COM8"}
+        SerialPortApp._apply_port_scan_result(app, set(), [])
+        self.assertIsNone(app._open_serial)
+        self.assertIsNone(app._held_port)
+        self.assertNotIn("COM8", app._ports_opened)
+        app.update_ports_from_data.assert_called()
+        app._log.assert_any_call("Closed COM8 (unplugged)")
+
     def test_scan_devices_identifies_available_but_not_open(self):
         app = self._open_app(
             comports=[
@@ -1284,6 +1379,25 @@ class EmptyAutomatedListAppTests(unittest.TestCase):
         SerialPortApp._refresh_settings_port_list(app)
         self.assertEqual(store.get("values"), ["COM 5"])
         app.settings_port_var.set.assert_called_with("COM 5")
+
+    def test_missing_selection_picks_the_first_visible_row(self):
+        app = self._empty_app()
+        combo, _store = self._combo_store()
+        app.settings_port_combo = combo
+        app.port_data = [
+            ("Available", "COM10", None, None, "d", None),
+            ("Identified", "COM4", None, "dev", "d", 115200),
+        ]
+        app.settings_port_var.get.return_value = "COM99"
+        app._sync_port_selection_ui = MagicMock()
+        app._refresh_identified_device_message = MagicMock()
+        SerialPortApp._refresh_settings_port_list(app)
+        app.settings_port_var.set.assert_called_with("COM 4")
+
+        app.settings_port_var.get.return_value = "COM10"
+        app.settings_port_var.set.reset_mock()
+        SerialPortApp._refresh_settings_port_list(app)
+        app.settings_port_var.set.assert_called_with("COM 10")
 
     def test_show_status_empty_vs_non_empty(self):
         app = self._empty_app()

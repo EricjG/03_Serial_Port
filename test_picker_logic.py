@@ -20,6 +20,10 @@ from picker_logic import (
     PORT_STATUS_NO_PORTS,
     apply_device_pick,
     apply_header_button_click,
+    AUTOMATED_SCANNING_LABEL,
+    AUTOMATED_SCANS_OFF_LABEL,
+    AUTOMATED_TITLE,
+    automated_identifying_label,
     automated_table_is_empty,
     bottom_port_status_fields_from_device,
     bottom_port_status_fields_from_serial_settings,
@@ -40,6 +44,7 @@ from picker_logic import (
     identify_attempt_message,
     identify_attempt_result,
     check_button_char_width,
+    choose_displayed_baud,
     device_identity_key,
     device_message_text,
     device_status_size_samples,
@@ -56,16 +61,19 @@ from picker_logic import (
     longest_port_status_text,
     status_value_width_px,
     format_baud_label,
+    geometry_on_any_screen,
     format_port_display,
     format_settings_text,
     format_settings_words,
     format_flow_words,
     parse_baud,
+    parse_window_geometry,
     canonical_port_name,
     FLOW_DISPLAY_XON_XOFF,
     SETTINGS_DIALOG_FIELDS,
     format_vid_pid,
     identified_device_message,
+    item_baud_settings_match,
     identify_failure_label,
     longest_settings_text,
     natural_port_sort_key,
@@ -79,7 +87,9 @@ from picker_logic import (
     port_status_size_samples,
     port_status_text,
     record_identify_failure,
+    restored_window_placement,
     record_identify_success,
+    select_button_enabled,
     select_handoff_payload,
     settings_choices_for_picker,
     STANDARD_SETTINGS_CHOICES,
@@ -1492,6 +1502,111 @@ class EmptyAutomatedListTests(unittest.TestCase):
         )
         self.assertEqual(bottom_port_status_text(None), "")
         self.assertEqual(bottom_port_status_text("No Ports Available"), "")
+
+
+class Dec2SelectorRuleTests(unittest.TestCase):
+    def test_automated_labels_use_the_deck_spacing(self):
+        self.assertEqual(AUTOMATED_TITLE, "Automated")
+        self.assertEqual(AUTOMATED_SCANNING_LABEL, "Automated   Scanning system Ports")
+        self.assertEqual(AUTOMATED_SCANS_OFF_LABEL, "Automated  All Scans are off")
+        self.assertTrue(AUTOMATED_SCANS_OFF_LABEL.startswith("Automated  All"))
+        self.assertFalse(AUTOMATED_SCANS_OFF_LABEL.startswith("Automated   All"))
+        self.assertTrue(AUTOMATED_SCANNING_LABEL.startswith("Automated   "))
+        self.assertFalse(AUTOMATED_SCANNING_LABEL.startswith("Automated    "))
+        label = automated_identifying_label(
+            {"manufacturer": "MUX Wiring", "model": "MB607"},
+            "COM4",
+            115200,
+        )
+        self.assertEqual(
+            label,
+            "Automated  Identifying Device MUX Wiring MB607 on COM 4 at 115,200",
+        )
+        self.assertTrue(label.startswith("Automated  Identifying"))
+        self.assertFalse(label.startswith("Automated   Identifying"))
+        self.assertEqual(
+            automated_identifying_label(
+                {"manufacturer": "MUX Wiring", "model": "MB607"},
+                "/dev/ttyUSB0",
+                "460,800",
+            ),
+            "Automated  Identifying Device MUX Wiring MB607 on /dev/ttyUSB 0 at 460,800",
+        )
+
+    def test_choose_displayed_baud_keeps_then_item_then_device_then_closest(self):
+        rates = [300, 9600, 115200, 460800]
+        self.assertEqual(
+            choose_displayed_baud("115,200", rates, item_baud=460800, device_baud=9600),
+            115200,
+        )
+        self.assertEqual(
+            choose_displayed_baud(50, rates, item_baud=460800, device_baud=9600),
+            460800,
+        )
+        self.assertEqual(
+            choose_displayed_baud(50, rates, item_baud=123456, device_baud=9600),
+            9600,
+        )
+        self.assertEqual(choose_displayed_baud(1000, rates), 300)
+        self.assertEqual(choose_displayed_baud(400000, rates), 460800)
+        self.assertEqual(choose_displayed_baud("nope", rates), 300)
+        self.assertEqual(choose_displayed_baud(12345, []), 12345)
+
+    def test_select_matches_item_baud_and_settings_unless_opened(self):
+        settings = {
+            "data_bits": "8",
+            "stop_bits": "1",
+            "parity": "None",
+            "flow_control": "None",
+        }
+        other = dict(settings, parity="Even")
+        self.assertTrue(item_baud_settings_match("115,200", settings, None, None))
+        self.assertTrue(item_baud_settings_match("9,600", other, None, None))
+        self.assertTrue(item_baud_settings_match("460,800", settings, 460800, settings))
+        self.assertFalse(item_baud_settings_match("115,200", settings, 460800, settings))
+        self.assertFalse(item_baud_settings_match("460,800", other, 460800, settings))
+        self.assertFalse(select_button_enabled(selected=False, matches=True, opened=True))
+        self.assertTrue(select_button_enabled(selected=True, matches=True, opened=False))
+        self.assertFalse(select_button_enabled(selected=True, matches=False, opened=False))
+        self.assertTrue(select_button_enabled(selected=True, matches=False, opened=True))
+
+    def test_window_restore_clamps_size_and_drops_offscreen_position(self):
+        screens = [(0, 0, 1920, 1080)]
+        self.assertIsNone(parse_window_geometry("bad"))
+        self.assertEqual(
+            parse_window_geometry("1200x800+40+50"),
+            {"width": 1200, "height": 800, "x": 40, "y": 50},
+        )
+        placed = restored_window_placement(
+            {"width": 1200, "height": 800, "x": 40, "y": 50},
+            913,
+            402,
+            screens,
+        )
+        self.assertEqual(placed, {"width": 1200, "height": 800, "x": 40, "y": 50})
+        clamped = restored_window_placement(
+            {"width": 100, "height": 100, "x": 10, "y": 10},
+            913,
+            402,
+            screens,
+        )
+        self.assertEqual(clamped["width"], 913)
+        self.assertEqual(clamped["height"], 402)
+        self.assertEqual(clamped["x"], 10)
+        off = restored_window_placement(
+            {"width": 1200, "height": 800, "x": -5000, "y": -5000},
+            1000,
+            500,
+            screens,
+        )
+        self.assertEqual(off["width"], 1200)
+        self.assertEqual(off["height"], 800)
+        self.assertIsNone(off["x"])
+        self.assertIsNone(off["y"])
+        self.assertIsNone(restored_window_placement("nope", 913, 402, screens))
+        self.assertIsNone(restored_window_placement({"width": 0, "height": 10}, 913, 402, screens))
+        self.assertTrue(geometry_on_any_screen(-10, 10, 100, 100, screens))
+        self.assertFalse(geometry_on_any_screen(-5000, -5000, 100, 100, screens))
 
 
 if __name__ == "__main__":

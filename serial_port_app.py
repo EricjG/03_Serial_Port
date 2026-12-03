@@ -8,6 +8,7 @@ import tkinter.font as tkfont
 from serial.tools import list_ports  # requires pyserial package: pip install pyserial
 import serial  # requires pyserial package: pip install pyserial
 import json
+import os
 import re
 import sys
 import threading
@@ -58,9 +59,13 @@ from picker_logic import (
     PORT_STATUS_KIND_SELECTED,
     PORT_STATUS_NO_PORTS,
     DEVICE_STATUS_UNIDENTIFIED,
+    AUTOMATED_SCANNING_LABEL,
+    AUTOMATED_SCANS_OFF_LABEL,
     apply_device_pick,
     apply_header_button_click,
+    automated_identifying_label,
     automated_table_is_empty,
+    choose_displayed_baud,
     bottom_port_status_fields_from_device,
     bottom_port_status_fields_from_serial_settings,
     bottom_port_status_for_visible_rows,
@@ -84,6 +89,7 @@ from picker_logic import (
     format_scan_usb_id,
     identified_device_message,
     identify_attempt_message,
+    item_baud_settings_match,
     DEVICE_SCANNING,
     DEVICE_SCAN_DONE,
     SCAN_ANY_ID,
@@ -94,8 +100,10 @@ from picker_logic import (
     port_status_size_samples,
     picker_control_state,
     picker_device_label,
+    parse_window_geometry,
     port_combo_display,
     port_combo_values,
+    restored_window_placement,
     record_identify_failure,
     record_identify_success,
     select_handoff_payload,
@@ -109,6 +117,7 @@ from tooltips import POPUP_FIELD_TOOLTIPS, bind_tooltip
 DEVICES_JSON = "devices.json"
 SERIAL_PORTS_JSON = "serial_ports.json"
 DEVICES_INFO_JSON = "devices_info.json"
+SELECTOR_SETTINGS_JSON = "selector_settings.json"
 
 APP_VERSION = "3.0"
 AUTO_PORT_SCAN_MS = 1000  # wait before each auto port-scan sequence
@@ -540,6 +549,10 @@ class SerialPortApp:
         self._matched_port_hardware = None
         self._matched_device_attributes = None
         self._matched_device_column = ""
+        self._ports_opened = set()
+        self._automated_scanning = False
+        self._automated_identifying = None
+        self._start_focus_done = False
 
         self._load_data_files()
         self._rebuild_device_entries()
@@ -585,6 +598,7 @@ class SerialPortApp:
         self._size_status_fields()
         self.root.update_idletasks()
         self._apply_window_size_policy()
+        self._schedule_start_focus()
         self.root.after(100, self.start_initial_scan)
 
     # ------------------------------------------------------------------ UI
@@ -918,8 +932,9 @@ class SerialPortApp:
         )
         self._tree_cols = [c[0] for c in cols]
 
-        self._tree_header = tk.Frame(parent, bg=UI_HEADER)
-        self._tree_header.grid(
+        # Clip so a wide title row scrolls with the list and does not widen the window.
+        self._tree_header_clip = tk.Frame(parent, bg=UI_HEADER, height=UI_CONTROL_H)
+        self._tree_header_clip.grid(
             row=1,
             column=0,
             columnspan=2,
@@ -927,6 +942,9 @@ class SerialPortApp:
             pady=(0, UI_TREE_CELL_PAD),
             padx=(1, 0),
         )
+        self._tree_header_clip.grid_propagate(False)
+        self._tree_header = tk.Frame(self._tree_header_clip, bg=UI_HEADER)
+        self._tree_header.place(x=0, y=0, anchor="nw")
         self._tree_header_labels = []
         for i, (name, anchor, _width) in enumerate(cols):
             lbl = tk.Label(
@@ -945,8 +963,12 @@ class SerialPortApp:
                 padx=(UI_TREE_CELL_PAD, 0),
             )
             self._tree_header_labels.append(lbl)
-        self._tree_header_scroll_pad = tk.Frame(self._tree_header, bg=UI_HEADER, width=18)
-        self._tree_header_scroll_pad.grid(row=0, column=len(cols), sticky="ns")
+        self._tree_header_scroll_pad = tk.Frame(
+            self._tree_header_clip, bg=UI_HEADER, width=18
+        )
+        self._tree_header_scroll_pad.place(relx=1.0, rely=0, anchor="ne", relheight=1)
+        self._apply_header_clip_height()
+        self._fit_tree_host()
 
         tree_host = self._outline_box(parent, bg="#FFFFFF")
         tree_host.configure(height=UI_CONTROL_H * UI_TREE_MIN_ROWS)
@@ -956,6 +978,9 @@ class SerialPortApp:
         # for 0, 1, and 2 ports; do not hide it when every entry fits.
         tree_host.grid(row=2, column=0, columnspan=2, sticky="nsew")
         tree_host.pack_propagate(False)
+        tree_host.grid_propagate(False)
+        tree_host.grid_rowconfigure(0, weight=1)
+        tree_host.grid_columnconfigure(0, weight=1)
         self.tree = ttk.Treeview(
             tree_host,
             columns=self._tree_cols,
@@ -973,9 +998,18 @@ class SerialPortApp:
             )
         scroll = ttk.Scrollbar(tree_host, orient=tk.VERTICAL, command=self.tree.yview)
         self._tree_scrollbar = scroll
-        self.tree.configure(yscrollcommand=self._tree_yscroll)
-        scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        xscroll = ttk.Scrollbar(
+            tree_host, orient=tk.HORIZONTAL, command=self.tree.xview
+        )
+        self._tree_xscrollbar = xscroll
+        self._tree_xscroll_needed = False
+        self.tree.configure(
+            yscrollcommand=self._tree_yscroll,
+            xscrollcommand=self._tree_xscroll,
+        )
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+        # Horizontal bar is gridded only while a column is wider than the list.
         self._tree_host = tree_host
 
         self._tree_body_font = self._control_font
@@ -996,15 +1030,44 @@ class SerialPortApp:
         font = self._tree_header_font if bold else self._tree_body_font
         return font.measure(str(text))
 
+    def _column_text_width(self, index, name):
+        """Pixels for the header plus the widest cell, including the cell pad."""
+        widest = self._text_px(name, bold=True)
+        tree = getattr(self, "tree", None)
+        if tree is None:
+            return widest + UI_TREE_CELL_PAD * 2
+        try:
+            for iid in tree.get_children():
+                values = tree.item(iid, "values") or ()
+                text = values[index] if index < len(values) else ""
+                tags = tree.item(iid, "tags") or ()
+                widest = max(widest, self._text_px(text, bold="identified" in tags))
+        except tk.TclError:
+            pass
+        return widest + UI_TREE_CELL_PAD * 2
+
     def _apply_tree_column_widths(self):
-        """Fixed Iris widths: Status 80, Port # for COM 99, ID/Baud 110; driver fills the rest."""
+        """Fixed Iris widths, grown when a cell is wider so the list can scroll."""
         if not getattr(self, "tree", None):
             return
         try:
-            for col, width in UI_TREE_COL_WIDTHS.items():
-                self.tree.column(col, width=width, minwidth=width, stretch=False)
+            names = list(self._tree_cols)
+            for index, name in enumerate(names):
+                fixed = UI_TREE_COL_WIDTHS.get(name)
+                text_w = self._column_text_width(index, name)
+                if fixed is None:
+                    width = max(280, text_w)
+                    self.tree.column(
+                        name, width=width, minwidth=width, stretch=True
+                    )
+                else:
+                    width = max(int(fixed), text_w)
+                    self.tree.column(
+                        name, width=width, minwidth=width, stretch=False
+                    )
             self._sync_tree_header_widths()
             self._fit_tree_host()
+            self._tree_xscroll(*self.tree.xview())
         except tk.TclError:
             pass
 
@@ -1038,8 +1101,92 @@ class SerialPortApp:
         try:
             scroll.set(first, last)
             if not scroll.winfo_ismapped():
-                scroll.pack(side=tk.RIGHT, fill=tk.Y)
+                scroll.grid(row=0, column=1, sticky="ns")
         except tk.TclError:
+            return
+
+    def _tree_hbar_height(self):
+        """Horizontal scrollbar height reserved so two rows stay fully visible."""
+        bar = getattr(self, "_tree_xscrollbar", None)
+        if bar is not None:
+            try:
+                bar.update_idletasks()
+                height = int(bar.winfo_reqheight() or 0)
+                if height > 1:
+                    return height
+            except tk.TclError:
+                pass
+        return 16
+
+    def _tree_xscroll(self, first, last):
+        """Show the horizontal bar only when a column is wider than the list."""
+        if getattr(self, "_in_tree_xscroll", False):
+            return
+        bar = getattr(self, "_tree_xscrollbar", None)
+        if bar is None:
+            return
+        self._in_tree_xscroll = True
+        try:
+            bar.set(first, last)
+            try:
+                start = float(first)
+                end = float(last)
+            except (TypeError, ValueError):
+                return
+            needed = start > 0.004 or end < 0.996
+            self._tree_xscroll_needed = needed
+            mapped = bool(bar.winfo_ismapped())
+            if needed and not mapped:
+                bar.grid(row=1, column=0, sticky="ew")
+            elif mapped and not needed:
+                bar.grid_remove()
+            self._scroll_tree_header(start)
+            if needed != mapped:
+                self._sync_tree_visible_rows()
+        except tk.TclError:
+            return
+        finally:
+            self._in_tree_xscroll = False
+
+    def _header_row_px(self):
+        """Header strip height. Font metrics, not a label that has not been mapped yet."""
+        try:
+            return max(int(self._label_font.metrics("linespace")) + 6, 18)
+        except (tk.TclError, TypeError, ValueError):
+            return UI_CONTROL_H
+
+    def _apply_header_clip_height(self):
+        clip = getattr(self, "_tree_header_clip", None)
+        if clip is None:
+            return
+        height = self._header_row_px()
+        try:
+            if int(clip.cget("height") or 0) != height:
+                clip.configure(height=height)
+        except tk.TclError:
+            return
+
+    def _scroll_tree_header(self, first=0.0):
+        header = getattr(self, "_tree_header", None)
+        tree = getattr(self, "tree", None)
+        if header is None or tree is None:
+            return
+        try:
+            total = 0
+            for col in self._tree_cols:
+                total += int(tree.column(col, "width"))
+            offset = int(round(float(first) * max(total, 1)))
+            height = self._header_row_px()
+            self._apply_header_clip_height()
+            header.place(
+                x=-offset,
+                y=0,
+                anchor="nw",
+                height=height,
+                width=max(total, 1),
+            )
+            header.lift()
+        except (tk.TclError, TypeError, ValueError):
             return
 
     def _fit_tree_host(self):
@@ -1070,8 +1217,13 @@ class SerialPortApp:
             return
         try:
             row_h = self._tree_row_height()
+            # The host height always reserves the horizontal bar, mapped or not.
+            # Counting those pixels as a row made Windows show 3 rows at the minimum.
             inner = max(
-                row_h, int(host.winfo_height()) - self._tree_host_outline_px()
+                row_h,
+                int(host.winfo_height())
+                - self._tree_host_outline_px()
+                - self._tree_hbar_height(),
             )
             rows = max(UI_TREE_MIN_ROWS, inner // row_h)
             if int(str(tree.cget("height") or 0)) != rows:
@@ -1089,8 +1241,12 @@ class SerialPortApp:
             return 2
 
     def _one_row_table_height(self):
-        """Viewport height for UI_TREE_MIN_ROWS Automated rows, plus the outline."""
-        return self._tree_row_height() * UI_TREE_MIN_ROWS + self._tree_host_outline_px()
+        """Two Automated rows, the outline, and the horizontal scrollbar slot."""
+        return (
+            self._tree_row_height() * UI_TREE_MIN_ROWS
+            + self._tree_host_outline_px()
+            + self._tree_hbar_height()
+        )
 
     def _window_min_height(self):
         """Full window height when the Automated table shows UI_TREE_MIN_ROWS."""
@@ -1134,6 +1290,7 @@ class SerialPortApp:
             root.minsize(width, min_h)
             root.resizable(True, True)
             root.geometry(f"{width}x{default_h}")
+            self._restore_window_placement()
         except (tk.TclError, TypeError, ValueError, AttributeError):
             return
 
@@ -1144,17 +1301,26 @@ class SerialPortApp:
         """Keep blue-area titles pixel-aligned with Treeview columns + scrollbar."""
         if not getattr(self, "_tree_header_labels", None):
             return
+        if getattr(self, "_syncing_header", False):
+            return
+        self._syncing_header = True
         try:
+            total = 0
             for i, col in enumerate(self._tree_cols):
                 w = int(self.tree.column(col, "width"))
+                total += w
                 self._tree_header.columnconfigure(i, minsize=w, weight=0)
             sw = self._tree_scrollbar.winfo_width()
             if sw < 2:
                 sw = 18
             self._tree_header_scroll_pad.configure(width=sw)
-            self._tree_header.columnconfigure(len(self._tree_cols), minsize=sw, weight=0)
+            self._tree_header_scroll_pad.lift()
+            first, _last = self.tree.xview()
+            self._scroll_tree_header(first)
         except tk.TclError:
             pass
+        finally:
+            self._syncing_header = False
 
     def _build_check_button(
         self,
@@ -1243,14 +1409,15 @@ class SerialPortApp:
 
     def _build_status_header(self, parent):
         """Automated title left; checkbox-on-button controls right-aligned, 16px apart."""
-        tk.Label(
+        self._automated_title = tk.Label(
             parent,
-            text="Automated",
+            text=self._automated_label_text(),
             bg=UI_HEADER,
             fg="#000000",
             font=self._font_title,
             anchor="w",
-        ).pack(side=tk.LEFT, fill=tk.Y)
+        )
+        self._automated_title.pack(side=tk.LEFT, fill=tk.Y)
 
         trio = tk.Frame(parent, bg=UI_HEADER)
         # Align with Open/Identify: white-box outline + inner pad.
@@ -1284,6 +1451,10 @@ class SerialPortApp:
             bg=UI_HEADER,
             padx=(0, 0),
         )
+        try:
+            self._scan_devices_checkbox.configure(takefocus=1)
+        except tk.TclError:
+            pass
 
     def _build_port_settings_scaffold(self, parent):
         """Manually box: white Port row, white Device row. No Status field."""
@@ -1363,6 +1534,12 @@ class SerialPortApp:
         )
         settings_wrap.pack(anchor="w")
         self.settings_summary.bind("<Button-1>", self._on_settings_field_click)
+        # KeyPress covers Enter, numpad Enter, and Space, including Windows
+        # where a synthetic <KP_Enter> is not the same sequence as KeyPress.
+        self.settings_summary.bind("<KeyPress>", self._on_settings_field_key)
+        for sequence in ("<Return>", "<KP_Enter>", "<space>"):
+            self.settings_summary.bind(sequence, self._on_settings_field_key)
+        self._trace_select_inputs()
 
         open_col, self._open_wrap, self.open_port_button = self._button_column(
             box1, white, "Open", command=self._on_open_port
@@ -1646,11 +1823,428 @@ class SerialPortApp:
         self._grow_bottom_bar_to_status_fields()
         self._raise_window_min_for_status_fields()
 
-    def _on_settings_field_click(self, _event=None):
+    def _settings_field_is_disabled(self):
         field = getattr(self, "settings_summary", None)
-        if field is None or str(field.cget("state")) == str(tk.DISABLED):
+        if field is None:
+            return True
+        try:
+            return str(field.cget("state")) == str(tk.DISABLED)
+        except tk.TclError:
+            return True
+
+    def _on_settings_field_click(self, _event=None):
+        if self._settings_field_is_disabled():
             return
         self._open_port_settings_dialog()
+
+    def _on_settings_field_key(self, event=None):
+        """Space, Enter, and numpad Enter open Port Settings when 7 has focus."""
+        if self._settings_field_is_disabled():
+            return "break"
+        key = "" if event is None else str(getattr(event, "keysym", "") or "")
+        if key not in ("Return", "KP_Enter", "space", "Space"):
+            return None
+        self._open_port_settings_dialog()
+        return "break"
+
+    def _trace_select_inputs(self):
+        """Recompute Select when Baud or Settings change, including typed baud."""
+
+        def _on_write(*_args):
+            if getattr(self, "_suppress_select_refresh", False):
+                return
+            self._refresh_select_button()
+
+        for var_name in (
+            "settings_baud_var",
+            "settings_data_var",
+            "settings_stop_var",
+            "settings_parity_var",
+            "settings_flow_var",
+        ):
+            var = getattr(self, var_name, None)
+            if var is None:
+                continue
+            try:
+                var.trace_add("write", _on_write)
+            except (AttributeError, tk.TclError):
+                pass
+
+    def _ui_settings_dict(self):
+        def read(name, default):
+            var = getattr(self, name, None)
+            if var is None:
+                return default
+            try:
+                return var.get()
+            except (AttributeError, tk.TclError):
+                return default
+
+        return {
+            "data_bits": read("settings_data_var", "8"),
+            "stop_bits": read("settings_stop_var", "1"),
+            "parity": read("settings_parity_var", DEFAULT_PARITY),
+            "flow_control": read("settings_flow_var", "None"),
+        }
+
+    def _ui_baud_text(self):
+        var = getattr(self, "settings_baud_var", None)
+        if var is None:
+            return None
+        try:
+            return var.get()
+        except (AttributeError, tk.TclError):
+            return None
+
+    def _item_match_for_port(self, port):
+        """(item baud or None, item settings or None) for the selected list row."""
+        row = self._port_row(port) if port else None
+        item_baud = row[5] if row and len(row) > 5 else None
+        device = (getattr(self, "_identified_device_by_port", None) or {}).get(port)
+        item_settings = ui_settings_from_device(device) if device else None
+        return item_baud, item_settings
+
+    def _baud_and_settings_match_item(self, port):
+        item_baud, item_settings = self._item_match_for_port(port)
+        return item_baud_settings_match(
+            self._ui_baud_text(),
+            self._ui_settings_dict(),
+            item_baud,
+            item_settings,
+        )
+
+    def _port_was_opened(self, port):
+        if not port:
+            return False
+        if port == getattr(self, "_held_port", None):
+            return True
+        return port in getattr(self, "_ports_opened", ())
+
+    def _remember_port_opened(self, port):
+        if not port:
+            return
+        opened = getattr(self, "_ports_opened", None)
+        if opened is None:
+            self._ports_opened = opened = set()
+        opened.add(port)
+
+    def _refresh_select_button(self):
+        button = getattr(self, "select_button", None)
+        if button is None:
+            return
+        port = None
+        try:
+            port = self._selected_port()
+        except (AttributeError, tk.TclError, TypeError):
+            port = None
+        has_ports = False
+        if hasattr(self, "port_data"):
+            try:
+                has_ports = not self._automated_table_is_empty()
+            except (AttributeError, tk.TclError, TypeError):
+                has_ports = bool(self.port_data)
+        selected = bool(has_ports and port)
+        self._set_button_enabled(
+            button,
+            selected
+            and (
+                self._port_was_opened(port)
+                or self._baud_and_settings_match_item(port)
+            ),
+        )
+
+    def _selected_device_for_baud(self):
+        var = getattr(self, "settings_device_var", None)
+        if var is None:
+            return None
+        try:
+            return self._device_for_label(var.get())
+        except (AttributeError, tk.TclError, TypeError):
+            return None
+
+    def _snap_baud_to_rates(self, rates, device=None):
+        var = getattr(self, "settings_baud_var", None)
+        if var is None:
+            return
+        if device is None:
+            device = self._selected_device_for_baud()
+        port = None
+        try:
+            port = self._selected_port()
+        except (AttributeError, tk.TclError, TypeError):
+            port = None
+        item_baud, _settings = self._item_match_for_port(port)
+        device_baud = default_baud(device) if device else None
+        chosen = choose_displayed_baud(
+            self._ui_baud_text(),
+            rates,
+            item_baud=item_baud,
+            device_baud=device_baud,
+        )
+        shown = self.format_baud(chosen) if chosen is not None else None
+        if not shown:
+            return
+        try:
+            if var.get() != shown:
+                var.set(shown)
+        except (AttributeError, tk.TclError):
+            pass
+
+    def _refresh_baud_for_selected_port(self):
+        """Fill Baud from the selected port. Snap only when that port changes."""
+        port = None
+        try:
+            port = self._selected_port()
+        except (AttributeError, tk.TclError, TypeError):
+            port = None
+        resolved = port if port and self._port_row(port) else None
+        if not hasattr(self, "_baud_source_port"):
+            self._baud_source_port = resolved
+            snap = False
+        else:
+            snap = resolved != self._baud_source_port
+            self._baud_source_port = resolved
+        self._refresh_baud_dropdown(
+            self._selected_device_for_baud(),
+            apply_default=False,
+            snap=snap,
+        )
+
+    def _schedule_start_focus(self):
+        """Focus widget 3 after the window maps (Windows drops an early focus_set)."""
+        self._start_focus_done = False
+
+        def attempt(event=None):
+            if getattr(self, "_start_focus_done", False):
+                return
+            if event is not None and getattr(event, "widget", None) is not getattr(
+                self, "root", None
+            ):
+                return
+            checkbox = getattr(self, "_scan_devices_checkbox", None)
+            root = getattr(self, "root", None)
+            if checkbox is None or root is None:
+                return
+            try:
+                if not root.winfo_exists():
+                    return
+                dialog = getattr(self, "_settings_dialog", None)
+                if dialog is not None and dialog.winfo_exists():
+                    # A popup is up. Do not pull focus back to the checkbox.
+                    self._start_focus_done = True
+                    return
+                focused = root.focus_get()
+                if focused is not None and focused.winfo_toplevel() is not root:
+                    self._start_focus_done = True
+                    return
+                checkbox.focus_set()
+                mapped = str(root.state()) != "withdrawn" and bool(root.winfo_ismapped())
+                if mapped and root.focus_get() is checkbox:
+                    self._start_focus_done = True
+            except tk.TclError:
+                return
+
+        root = getattr(self, "root", None)
+        if root is None:
+            return
+        try:
+            root.bind("<Map>", attempt, add="+")
+        except tk.TclError:
+            pass
+        for delay in (0, 50, 150, 400):
+            try:
+                root.after(delay, attempt)
+            except tk.TclError:
+                return
+
+    def selector_settings_path(self):
+        override = os.environ.get("SELECTOR_SETTINGS_FILE", "").strip()
+        if override:
+            return Path(override)
+        return Path(APP_DIR) / SELECTOR_SETTINGS_JSON
+
+    def _load_window_settings(self):
+        path = self.selector_settings_path()
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        return data
+
+    def _screen_rects(self):
+        root = getattr(self, "root", None)
+        if root is None:
+            return []
+        rects = []
+        try:
+            width = int(root.winfo_screenwidth())
+            height = int(root.winfo_screenheight())
+            if width > 0 and height > 0:
+                rects.append((0, 0, width, height))
+        except (tk.TclError, TypeError, ValueError):
+            pass
+        try:
+            vx = int(root.winfo_vrootx())
+            vy = int(root.winfo_vrooty())
+            vw = int(root.winfo_vrootwidth())
+            vh = int(root.winfo_vrootheight())
+            if vw > 0 and vh > 0:
+                rects.append((vx, vy, vw, vh))
+        except (tk.TclError, TypeError, ValueError):
+            pass
+        return rects
+
+    def _save_window_placement(self):
+        root = getattr(self, "root", None)
+        if root is None:
+            return
+        try:
+            if str(root.state()) == "withdrawn":
+                return
+            parsed = parse_window_geometry(root.geometry())
+        except tk.TclError:
+            return
+        if not parsed:
+            return
+        try:
+            min_w, min_h = root.minsize()
+            min_w = int(min_w or 0)
+            min_h = int(min_h or 0)
+        except (tk.TclError, TypeError, ValueError):
+            min_w = min_h = 0
+        # Withdrawn tests and a not-yet-mapped window report a tiny size. Skip those.
+        if parsed["width"] < max(50, min_w) or parsed["height"] < max(50, min_h):
+            return
+        payload = {
+            "width": parsed["width"],
+            "height": parsed["height"],
+            "x": parsed["x"],
+            "y": parsed["y"],
+        }
+        try:
+            self.selector_settings_path().write_text(
+                json.dumps(payload, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    def _restore_window_placement(self):
+        root = getattr(self, "root", None)
+        if root is None:
+            return
+        saved = self._load_window_settings()
+        if not saved:
+            return
+        try:
+            min_w, min_h = root.minsize()
+        except tk.TclError:
+            return
+        placement = restored_window_placement(
+            saved, min_w, min_h, self._screen_rects()
+        )
+        if not placement:
+            return
+        width = placement["width"]
+        height = placement["height"]
+        x = placement["x"]
+        y = placement["y"]
+        try:
+            if x is None or y is None:
+                root.geometry(f"{width}x{height}")
+            else:
+                root.geometry(f"{width}x{height}{x:+d}{y:+d}")
+        except tk.TclError:
+            return
+
+    def _checkbox_is_on(self, var):
+        if var is None:
+            return False
+        try:
+            return bool(var.get())
+        except (AttributeError, tk.TclError, TypeError, ValueError):
+            return False
+
+    def _automated_label_text(self):
+        """Steady scan title while either scan box is on. No plain 'Automated'.
+
+        A device-only repeat does not re-list OS ports; it probes the ports
+        already shown. The title still stays on the scanning sentence while
+        that box is checked, then returns to it after an identify probe.
+        A one-shot scan uses the same sentence for the pass, then 'All Scans
+        are off' when both boxes are unchecked.
+        """
+        identifying = getattr(self, "_automated_identifying", None)
+        if identifying:
+            return identifying
+        ports_on = self._checkbox_is_on(getattr(self, "auto_port_scan_var", None))
+        devices_on = self._checkbox_is_on(getattr(self, "device_scan_var", None))
+        if (
+            ports_on
+            or devices_on
+            or getattr(self, "_automated_scanning", False)
+        ):
+            return AUTOMATED_SCANNING_LABEL
+        return AUTOMATED_SCANS_OFF_LABEL
+
+    def _publish_automated_label(self):
+        text = self._automated_label_text()
+        label = getattr(self, "_automated_title", None)
+        root = getattr(self, "root", None)
+        if label is None or root is None:
+            return
+
+        def apply(text=text, label=label):
+            try:
+                label.configure(text=text)
+            except tk.TclError:
+                pass
+
+        try:
+            root.after(0, apply)
+        except tk.TclError:
+            pass
+
+    def _set_automated_scanning(self, active):
+        self._automated_scanning = bool(active)
+        self._publish_automated_label()
+
+    def _show_identifying_device(self, device, port, baud):
+        self._automated_identifying = automated_identifying_label(device, port, baud)
+        self._publish_automated_label()
+
+    def _hide_identifying_device(self):
+        if not getattr(self, "_automated_identifying", None):
+            return
+        self._automated_identifying = None
+        self._publish_automated_label()
+
+    def _close_if_open_port_missing(self, present_ports):
+        """Open port unplugged: close the handle, drop Close, keep going."""
+        held = getattr(self, "_held_port", None)
+        if not held:
+            return
+        present = set(present_ports or ())
+        if held in present:
+            return
+        try:
+            self._release_serial()
+        except Exception:
+            self._open_serial = None
+        self._held_port = None
+        opened = getattr(self, "_ports_opened", None)
+        if opened is not None:
+            opened.discard(held)
+        try:
+            self._log(f"Closed {held} (unplugged)")
+        except Exception:
+            pass
 
     def _rebuild_device_entries(self):
         """Full catalog. Scan/Identify apply device_matches_ids per port; no dropdown filter."""
@@ -1708,7 +2302,7 @@ class SerialPortApp:
             device=info or identified, uart_ic=uart_ic
         )
 
-    def _refresh_baud_dropdown(self, device=None, *, apply_default=False):
+    def _refresh_baud_dropdown(self, device=None, *, apply_default=False, snap=False):
         combo = getattr(self, "settings_baud_combo", None)
         if combo is None:
             return
@@ -1716,6 +2310,9 @@ class SerialPortApp:
         rates = baud_rates_for_picker(device, uart_ic=uart_ic)
         labels = self._baud_labels_for_device(device, uart_ic=uart_ic)
         combo["values"] = labels
+        if snap:
+            self._snap_baud_to_rates(rates, device)
+            return
         if not apply_default:
             return
         if device is None and getattr(self, "settings_device_var", None) is not None:
@@ -2012,10 +2609,10 @@ class SerialPortApp:
             getattr(self, "settings_device_combo", None), state["device"]
         )
         self._set_button_enabled(getattr(self, "identify_button", None), state["identify"])
-        self._set_button_enabled(getattr(self, "select_button", None), state["select"])
         self._highlight_tree_port(port)
         self._refresh_identified_device_message()
-        self._refresh_baud_dropdown(apply_default=False)
+        self._refresh_baud_for_selected_port()
+        self._refresh_select_button()
 
     def _parse_baud(self, text):
         return parse_baud(text)
@@ -2105,7 +2702,7 @@ class SerialPortApp:
             return
         try:
             ser.close()
-        except (serial.SerialException, OSError):
+        except Exception:
             pass
 
     def _set_port_row(self, port, *, status=None, device_name=None, baud=None, keep_device=False):
@@ -2159,6 +2756,7 @@ class SerialPortApp:
         if not self._reopen_held(port):
             self._store_bottom_port_status(port, PORT_STATUS_KIND_FAILED)
             return
+        self._remember_port_opened(port)
         settings = self._serial_settings_from_ui()
         baud_text = format_baud_label(settings["baudrate"]) or str(settings["baudrate"])
         self._log(f"Opened {port} @ {baud_text} {self._format_settings_summary()}")
@@ -2416,31 +3014,35 @@ class SerialPortApp:
                     device, baud, frame, controller_id, skipped_vid_pid=True
                 )
             else:
+                self._show_identifying_device(device, port, baud)
                 try:
-                    with open_serial_idle_dtr(port, timeout=2, **settings) as ser:
-                        match, reply, probe_error = self._probe_match(ser, device)
-                        if probe_error:
-                            self._log_identify_attempt(
-                                device,
-                                baud,
-                                frame,
-                                controller_id,
-                                error=probe_error,
-                            )
-                        elif match:
-                            found = format_device_column(device, match.groupdict())
-                            self._log_identify_attempt(
-                                device, baud, frame, controller_id, matched=True
-                            )
-                        else:
-                            self._log_identify_attempt(
-                                device, baud, frame, controller_id, reply=reply
-                            )
-                except (serial.SerialException, OSError, ValueError) as exc:
-                    self._log_identify_attempt(
-                        device, baud, frame, controller_id, error=exc
-                    )
-                    raise
+                    try:
+                        with open_serial_idle_dtr(port, timeout=2, **settings) as ser:
+                            match, reply, probe_error = self._probe_match(ser, device)
+                            if probe_error:
+                                self._log_identify_attempt(
+                                    device,
+                                    baud,
+                                    frame,
+                                    controller_id,
+                                    error=probe_error,
+                                )
+                            elif match:
+                                found = format_device_column(device, match.groupdict())
+                                self._log_identify_attempt(
+                                    device, baud, frame, controller_id, matched=True
+                                )
+                            else:
+                                self._log_identify_attempt(
+                                    device, baud, frame, controller_id, reply=reply
+                                )
+                    except (serial.SerialException, OSError, ValueError) as exc:
+                        self._log_identify_attempt(
+                            device, baud, frame, controller_id, error=exc
+                        )
+                        raise
+                finally:
+                    self._hide_identifying_device()
             self._log_cont(DEVICE_SCAN_DONE)
         except (serial.SerialException, OSError, ValueError) as exc:
             self._log_cont(f"Device scan failed: {exc}")
@@ -2751,6 +3353,10 @@ class SerialPortApp:
         self._shutdown()
 
     def _shutdown(self):
+        try:
+            self._save_window_placement()
+        except Exception:
+            pass
         self._clear_auto_scans()
         self._release_serial()
         self.root.destroy()
@@ -2896,6 +3502,10 @@ class SerialPortApp:
         current = canonical_port_name(self.settings_port_var.get())
         if current in ("", "* All *", NO_PORTS_LABEL):
             current = None
+        known = {entry[1] for entry in (self.port_data or ())}
+        held = getattr(self, "_held_port", None)
+        if current and current not in known and current != held:
+            current = None
         visible_rows = visible_tree_rows(
             self.port_data,
             self._include_in_use_ports(),
@@ -2927,16 +3537,11 @@ class SerialPortApp:
             else:
                 self._sync_port_selection_ui()
             return
-        available = next(
-            (
-                entry[1]
-                for entry in self.port_data
-                if entry[0] in ("Available", "Identified", "Open") and entry[1] in values
-            ),
-            None,
-        )
+        first = visible_rows[0][1] if visible_rows else None
+        if first not in values:
+            first = None
         self.settings_port_var.set(
-            format_port_display(port_combo_display(values, available))
+            format_port_display(port_combo_display(values, first))
         )
 
     def _log(self, msg, *, end="\n"):
@@ -2967,6 +3572,7 @@ class SerialPortApp:
             return
         self._port_scan_running = True
         self._port_scan_full = full
+        self._set_automated_scanning(True)
         threading.Thread(target=self._scan_ports_worker, daemon=True).start()
 
     def _comports_by_device(self):
@@ -3054,6 +3660,7 @@ class SerialPortApp:
                 print(" Done", flush=True)
 
     def _apply_port_scan_result(self, known_ports, port_data):
+        self._close_if_open_port_missing(known_ports)
         self.known_ports = known_ports
         self.port_data = port_data
         self._identified_device_by_port = {
@@ -3071,6 +3678,7 @@ class SerialPortApp:
         self._finish_port_scan()
 
     def _finish_port_scan(self):
+        self._set_automated_scanning(False)
         self._port_scan_running = False
         if self._port_scan_lock.locked():
             self._port_scan_lock.release()
@@ -3113,8 +3721,12 @@ class SerialPortApp:
             )
         self._fit_fixed_tree_columns()
         self._fit_tree_host()
-        if selected and self.tree.exists(selected):
-            self._highlight_tree_port(selected)
+        target = selected if selected and self.tree.exists(selected) else None
+        if target is None:
+            children = self.tree.get_children()
+            target = children[0] if children else None
+        if target:
+            self._highlight_tree_port(target)
 
     # ---------------------------------------------------- device identify
     def identify_device(self, port, vendor_id, product_id=None):
@@ -3164,44 +3776,48 @@ class SerialPortApp:
                 )
                 continue
             for baud in bauds:
+                self._show_identifying_device(device, port, baud)
                 try:
-                    with open_serial_idle_dtr(
-                        port,
-                        baudrate=baud,
-                        parity=params.get("parity", "N"),
-                        stopbits=params.get("stopbits", 1),
-                        bytesize=params.get("bytesize", 8),
-                        timeout=2,
-                    ) as ser:
-                        match, reply, probe_error = self._probe_match(ser, device)
-                        if probe_error:
-                            self._log_identify_attempt(
-                                device,
-                                baud,
-                                frame,
-                                controller_id,
-                                error=probe_error,
-                            )
-                            continue
-                        if match:
-                            self._log_identify_attempt(
-                                device, baud, frame, controller_id, matched=True
-                            )
-                            if found_device is None:
-                                found_label = format_device_column(
-                                    device, match.groupdict()
+                    try:
+                        with open_serial_idle_dtr(
+                            port,
+                            baudrate=baud,
+                            parity=params.get("parity", "N"),
+                            stopbits=params.get("stopbits", 1),
+                            bytesize=params.get("bytesize", 8),
+                            timeout=2,
+                        ) as ser:
+                            match, reply, probe_error = self._probe_match(ser, device)
+                            if probe_error:
+                                self._log_identify_attempt(
+                                    device,
+                                    baud,
+                                    frame,
+                                    controller_id,
+                                    error=probe_error,
                                 )
-                                found_baud = baud
-                                found_device = device
-                            break
+                                continue
+                            if match:
+                                self._log_identify_attempt(
+                                    device, baud, frame, controller_id, matched=True
+                                )
+                                if found_device is None:
+                                    found_label = format_device_column(
+                                        device, match.groupdict()
+                                    )
+                                    found_baud = baud
+                                    found_device = device
+                                break
+                            self._log_identify_attempt(
+                                device, baud, frame, controller_id, reply=reply
+                            )
+                    except (serial.SerialException, OSError, KeyError, ValueError) as exc:
                         self._log_identify_attempt(
-                            device, baud, frame, controller_id, reply=reply
+                            device, baud, frame, controller_id, error=exc
                         )
-                except (serial.SerialException, OSError, KeyError, ValueError) as exc:
-                    self._log_identify_attempt(
-                        device, baud, frame, controller_id, error=exc
-                    )
-                    continue
+                        continue
+                finally:
+                    self._hide_identifying_device()
         return found_label, found_baud, found_device
 
     def scan_available_ports(self):
@@ -3302,6 +3918,7 @@ class SerialPortApp:
         self._port_scan_running = True
         self._device_scan_running = True
         self._device_scan_after_port = False
+        self._set_automated_scanning(True)
         threading.Thread(target=self._retest_ports_worker, daemon=True).start()
 
     def _retest_ports_worker(self):
@@ -3422,6 +4039,7 @@ class SerialPortApp:
             self._devices_info_error = info_error
             if info_error:
                 self._log(info_error)
+        self._close_if_open_port_missing(known_ports)
         self._identified_device_by_port = dict(identified_map or {})
         for port, found_def in self._identified_device_by_port.items():
             name = ""
@@ -3469,6 +4087,7 @@ class SerialPortApp:
             self.start_auto_port_scan()
         else:
             self._cancel_auto_port_scan()
+        self._publish_automated_label()
 
     def toggle_device_scan(self):
         if self._suppress_auto_toggle:
@@ -3480,6 +4099,7 @@ class SerialPortApp:
             self._device_scan_after_port = False
             self._cancel_auto_device_scan()
             # Leave Identified rows as-is; just stop auto
+        self._publish_automated_label()
 
     def start_auto_port_scan(self):
         if not self.auto_port_scan_var.get():

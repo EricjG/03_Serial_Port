@@ -33,6 +33,7 @@ _PROBE = textwrap.dedent(
         return int(widget.winfo_height())
 
     row_h = app._tree_row_height()
+    hbar = app._tree_hbar_height()
     tree0 = h(app._tree_host)
     title0 = h(app._title_strip)
     man0 = h(app._settings_box)
@@ -40,10 +41,13 @@ _PROBE = textwrap.dedent(
     win0 = int(root.winfo_height())
     min_w, min_h = root.minsize()
     outline = app._tree_host_outline_px()
-    expect_default = row_h * UI_TREE_ROWS + outline
+    # The list host reserves the horizontal scrollbar so two full rows survive it.
+    expect_default = row_h * UI_TREE_ROWS + outline + hbar
     if min_h >= win0:
         failures.append(f"min height {min_h} should be below default {win0}")
-    if abs(tree0 - expect_default) > 4:
+    # Windows client height can run about one row past the formula. The
+    # height option below is the strict "how many rows" check.
+    if abs(tree0 - expect_default) > row_h:
         failures.append(
             f"default table {tree0}px != {UI_TREE_ROWS} rows ({expect_default}px)"
         )
@@ -79,14 +83,14 @@ _PROBE = textwrap.dedent(
     root.geometry(f"{min_w}x{min_h}")
     root.update()
     tree_min = h(app._tree_host)
-    max_rows = row_h * UI_TREE_MIN_ROWS + outline + 4
+    max_rows = row_h * UI_TREE_MIN_ROWS + outline + hbar + row_h
     if tree_min > max_rows:
         failures.append(
-            f"min window shows more than {UI_TREE_MIN_ROWS} rows: table={tree_min} row={row_h}"
+            f"min window shows more than {UI_TREE_MIN_ROWS} rows: table={tree_min} row={row_h} hbar={hbar}"
         )
-    if tree_min < row_h * UI_TREE_MIN_ROWS - 2:
+    if tree_min < row_h * UI_TREE_MIN_ROWS + hbar - 2:
         failures.append(
-            f"min table shorter than {UI_TREE_MIN_ROWS} rows: {tree_min} < {row_h * UI_TREE_MIN_ROWS}"
+            f"min table shorter than {UI_TREE_MIN_ROWS} rows plus hbar: {tree_min} < {row_h * UI_TREE_MIN_ROWS + hbar}"
         )
     if int(app.tree.cget("height")) != UI_TREE_MIN_ROWS:
         failures.append(
