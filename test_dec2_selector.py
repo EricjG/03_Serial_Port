@@ -114,8 +114,17 @@ _PROBE = textwrap.dedent(
     root.update_idletasks()
     pump(root, 0.2)
     width, height = geom_size(root)
-    if width != saved_w or height != saved_h:
-        note(f"saved size {width}x{height} != {saved_w}x{saved_h}")
+    # The first window can be measured before Windows finishes layout, so the
+    # saved height may sit under the real minimum. Restore must not go under
+    # that minimum, and must keep a saved size that is already large enough.
+    live_w, live_h = (int(v) for v in root.minsize())
+    expect_w = max(saved_w, live_w)
+    expect_h = max(saved_h, live_h)
+    if width != expect_w or height != expect_h:
+        note(
+            f"saved size {width}x{height} != {expect_w}x{expect_h} "
+            f"(file {saved_w}x{saved_h}, min {live_w}x{live_h})"
+        )
     spec = str(root.geometry())
     if "+36+28" not in spec and "+36+" not in spec:
         # Some window managers nudge by a pixel. Accept a near position.
