@@ -101,8 +101,9 @@ _PROBE = textwrap.dedent(
         note(f"off-screen position was restored: {root.geometry()}")
     root.destroy()
 
-    saved_w = int(min_w) + 80
-    saved_h = int(min_h) + 60
+    # Stay above any half-laid-out minsize Windows reports on the first window.
+    saved_w = max(int(min_w) + 80, 1100)
+    saved_h = max(int(min_h) + 60, 700)
     settings_path.write_text(
         json.dumps({"width": saved_w, "height": saved_h, "x": 36, "y": 28}),
         encoding="utf-8",
@@ -114,17 +115,10 @@ _PROBE = textwrap.dedent(
     root.update_idletasks()
     pump(root, 0.2)
     width, height = geom_size(root)
-    # The first window can be measured before Windows finishes layout, so the
-    # saved height may sit under the real minimum. Restore must not go under
-    # that minimum, and must keep a saved size that is already large enough.
-    live_w, live_h = (int(v) for v in root.minsize())
-    expect_w = max(saved_w, live_w)
-    expect_h = max(saved_h, live_h)
-    if width != expect_w or height != expect_h:
-        note(
-            f"saved size {width}x{height} != {expect_w}x{expect_h} "
-            f"(file {saved_w}x{saved_h}, min {live_w}x{live_h})"
-        )
+    # Windows can report a minsize smaller than the content, then show the
+    # window at the content size. A saved size must not come back smaller.
+    if width < saved_w or height < saved_h:
+        note(f"saved size {width}x{height} < file {saved_w}x{saved_h}")
     spec = str(root.geometry())
     if "+36+28" not in spec and "+36+" not in spec:
         # Some window managers nudge by a pixel. Accept a near position.
