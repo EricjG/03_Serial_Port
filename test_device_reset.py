@@ -4,19 +4,14 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from device_data import (
-    command_steps,
-    format_init_steps_text,
+    POWER_OFF_ALWAYS_RUNS,
     format_sent_message,
-    initialize_expect,
-    initialize_steps,
     load_device_file,
     matched_text,
     migrate_device,
-    parse_init_steps_text,
     prompt_found,
-    reset_command,
-    run_initialize_sequence,
-    run_reset_sequence,
+    run_device_sequence,
+    run_sequence_step,
     set_control_line,
     ttl_level_to_pyserial,
     wait_for_prompt,
@@ -83,13 +78,14 @@ class TtlMappingTests(unittest.TestCase):
         set_control_line(ser, "RTS", "Low")
         self.assertEqual(ser.events[-1][0], "rts")
         logs = []
-        ok, _received, error = run_reset_sequence(
+        _match, _received, error = run_device_sequence(
             ser,
             _mb607(),
             port="COM8",
             log=logs.append,
             sleep=lambda _s: None,
         )
+        ok = error is None
         self.assertFalse(ok)
         self.assertEqual(error, "DTR is the handshake line")
         self.assertTrue(any("handshake" in line for line in logs))
@@ -116,48 +112,39 @@ class TtlMappingTests(unittest.TestCase):
 
 
 class ResetSchemaTests(unittest.TestCase):
-    def test_repo_file_loads_mb607_reset_and_others_have_none(self):
+    def test_repo_file_loads_mb607_pulse_inside_hw_init(self):
         payload, error = load_device_file(str(DEVICES_JSON))
         self.assertIsNone(error)
         by_model = {d["model"]: d for d in payload["devices"]}
-        reset = reset_command(by_model["MB607"])
-        self.assertEqual(reset["line"], "DTR")
-        self.assertEqual(reset["run_state"], "High")
-        self.assertEqual(reset["reset_state"], "Low")
-        self.assertEqual(reset["pulse_ms"], 100)
-        self.assertEqual(reset["wait_for"], MB607_WAIT_FOR)
-        self.assertEqual(reset["timeout_ms"], 1000)
-        self.assertNotIn("wait_for_regex", reset)
-        expect, timeout_ms = initialize_expect(by_model["MB607"])
-        self.assertEqual(expect, MB607_EXPECT)
-        self.assertEqual(timeout_ms, 1000)
+        hw = by_model["MB607"]["sequence"]["hw_init"]
+        pulse = hw["steps"][0]
+        self.assertEqual(pulse["pulse"], "DTR")
+        self.assertEqual(pulse["run_state"], "High")
+        self.assertEqual(pulse["reset_state"], "Low")
+        self.assertEqual(pulse["pulse_ms"], 100)
+        self.assertEqual(pulse["expect"], MB607_WAIT_FOR)
+        self.assertEqual(pulse["timeout_ms"], 1000)
+        self.assertEqual(hw["pass"]["expect"], MB607_EXPECT)
+        self.assertEqual(hw["pass"]["timeout_ms"], 1000)
+        self.assertEqual(hw["retries"], 3)
+        self.assertEqual(hw["on_fail"], "stop")
         self.assertEqual(
-            initialize_steps(by_model["MB607"]),
+            hw["steps"][1:],
             [
                 {"pause_ms": 10},
-                {"send": "\r"},
-                {"pause_ms": 10},
-                {"send": "debug\r"},
-                {"pause_ms": 10},
-                {"send": "\r"},
-                {"pause_ms": 100},
+                {"send": "\r", "pause_ms": 10},
+                {"send": "debug\r", "pause_ms": 10},
+                {"send": "\r", "pause_ms": 100},
             ],
         )
-        self.assertEqual(
-            format_init_steps_text(initialize_steps(by_model["MB607"])),
-            MB607_STEPS_TEXT,
-        )
-        self.assertEqual(
-            parse_init_steps_text(MB607_STEPS_TEXT),
-            initialize_steps(by_model["MB607"]),
-        )
         for model in ("SIM7080", "HMP4040", "S-Woom32"):
-            self.assertIsNone(reset_command(by_model[model]))
-            self.assertEqual(initialize_expect(by_model[model]), (None, 0))
-            self.assertNotIn("reset", by_model[model]["commands"])
-            self.assertNotIn("expect", by_model[model]["commands"]["initialize"])
+            sequence = by_model[model]["sequence"]
+            self.assertIsNone(sequence["power_on"])
+            self.assertIsNone(sequence["power_off"])
+            for step in (sequence["hw_init"], sequence["identify"]):
+                self.assertTrue(all("pulse" not in item for item in step["steps"]))
 
-    def test_missing_reset_stays_omitted(self):
+    def test_old_commands_are_rejected(self):
         migrated, error = migrate_device(
             {
                 "model": "X",
@@ -167,38 +154,36 @@ class ResetSchemaTests(unittest.TestCase):
                 },
             }
         )
-        self.assertIsNone(error)
-        self.assertNotIn("reset", migrated["commands"])
-        self.assertNotIn("expect", migrated["commands"]["initialize"])
-        self.assertEqual(command_steps(migrated), [("A", 0.01), ("B", 0.01)])
+        self.assertIsNone(migrated)
+        self.assertIn("sequence", error)
 
-    def test_invalid_reset_is_dropped_not_the_device(self):
+    def test_invalid_pulse_rejects_the_device(self):
         migrated, error = migrate_device(
             {
                 "model": "X",
-                "commands": {"reset": {"line": "TX", "run_state": "High"}},
+                "sequence": {
+                    "power_on": None,
+                    "hw_init": {
+                        "steps": [{"pulse": "TX", "run_state": "High", "reset_state": "Low"}],
+                        "pass": {},
+                        "retries": 0,
+                        "on_fail": "stop",
+                    },
+                    "identify": None,
+                    "power_off": None,
+                },
             }
         )
-        self.assertIsNone(error)
-        self.assertNotIn("reset", migrated["commands"])
+        self.assertIsNone(migrated)
+        self.assertIn("pulse", error)
 
-    def test_initialize_expect_defaults_timeout_to_pause_ms(self):
+    def test_missing_sequence_key_is_an_error(self):
         migrated, error = migrate_device(
-            {
-                "commands": {
-                    "initialize": {
-                        "message": "\r",
-                        "pause_ms": 250,
-                        "expect": "Ready",
-                    }
-                }
-            }
+            {"model": "X", "sequence": {"power_on": None, "identify": None}}
         )
-        self.assertIsNone(error)
-        self.assertEqual(
-            initialize_expect(migrated),
-            ("Ready", 250),
-        )
+        self.assertIsNone(migrated)
+        self.assertIn("hw_init", error)
+        self.assertIn("power_off", error)
 
     def test_sent_message_logs_cr_tokens(self):
         self.assertEqual(format_sent_message("\r\r"), "CR CR")
@@ -209,25 +194,33 @@ class ResetSchemaTests(unittest.TestCase):
             MB607_WAIT_FOR,
         )
 
-    def test_invalid_wait_for_regex_is_dropped(self):
+    def test_invalid_pass_regex_rejects_the_step(self):
         migrated, error = migrate_device(
             {
-                "commands": {
-                    "reset": {
-                        "line": "DTR",
-                        "run_state": "High",
-                        "reset_state": "Low",
-                        "pulse_ms": 1,
-                        "wait_for": "Hi",
-                        "wait_for_regex": "(",
-                        "timeout_ms": 10,
-                    }
+                "sequence": {
+                    "power_on": None,
+                    "hw_init": {
+                        "steps": [
+                            {
+                                "pulse": "DTR",
+                                "run_state": "High",
+                                "reset_state": "Low",
+                                "pulse_ms": 1,
+                                "expect": "Hi",
+                                "timeout_ms": 10,
+                            }
+                        ],
+                        "pass": {"regex": "("},
+                        "retries": 0,
+                        "on_fail": "stop",
+                    },
+                    "identify": None,
+                    "power_off": None,
                 }
             }
         )
-        self.assertIsNone(error)
-        self.assertEqual(migrated["commands"]["reset"]["wait_for"], "Hi")
-        self.assertNotIn("wait_for_regex", migrated["commands"]["reset"])
+        self.assertIsNone(migrated)
+        self.assertIn("regex", error)
 
 
 class WaitForTextTests(unittest.TestCase):
@@ -360,8 +353,10 @@ class ResetSequenceSuccessTests(FakeSerialTests):
         self.assertTrue(
             any("Timeout waiting for 'Enter Command'" in line for line in logs)
         )
+        # retries 3 means three extra tries of hw_init (four attempts).
         self.assertEqual(
-            FakeSerial.instances[0].written, [b"\r", b"debug\r", b"\r"]
+            FakeSerial.instances[0].written,
+            [b"\r", b"debug\r", b"\r"] * 4,
         )
 
     def test_device_without_reset_unchanged(self):
@@ -386,7 +381,15 @@ class ResetSequenceSuccessTests(FakeSerialTests):
         ]
         self.assertEqual(dtr_open, [False])
         self.assertFalse(any(event[0] == "rts" for event in ser.events))
-        self.assertEqual(_log_lines(app._log), [])
+        self.assertEqual(
+            _log_lines(app._log),
+            [
+                "COM3 - Sent: AT CR",
+                "COM3 - Wait 1000 ms",
+                "COM3 - Sent: AT+GMM CR",
+                "COM3 - Wait 2000 ms",
+            ],
+        )
 
     def test_mb607_prompt_amid_extra_text_still_identifies(self):
         FakeSerial.response = MB607_NOISY_PROBE_REPLY.encode()
@@ -406,14 +409,15 @@ class ResetSequenceSuccessTests(FakeSerialTests):
             [0.1, 0.01, 0.01, 0.01, 0.1],
         )
 
-    def test_initialize_steps_run_in_order_then_expect(self):
-        FakeSerial.response = MB607_EXPECT.encode()
+    def test_hw_init_steps_run_in_order_then_expect(self):
+        FakeSerial.response = MB607_PROBE_REPLY.encode()
         ser = FakeSerial("COM8")
         slept = []
         logs = []
-        ok, received, error = run_initialize_sequence(
+        step = _mb607()["sequence"]["hw_init"]
+        ok, received, error, _match = run_sequence_step(
             ser,
-            _mb607(),
+            step,
             port="COM8",
             log=logs.append,
             sleep=lambda s: slept.append(s),
@@ -422,9 +426,14 @@ class ResetSequenceSuccessTests(FakeSerialTests):
         self.assertIsNone(error)
         self.assertIn(MB607_EXPECT, received)
         self.assertEqual(ser.written, [b"\r", b"debug\r", b"\r"])
-        self.assertEqual(slept, [0.01, 0.01, 0.01, 0.1])
+        self.assertEqual(slept[:5], [0.1, 0.01, 0.01, 0.01, 0.1])
+        self.assertIn("COM8 - DTR reset pulse 100 ms", logs)
         self.assertEqual(
-            logs[:7],
+            [
+                line
+                for line in logs
+                if line.startswith("COM8 - Wait") or line.startswith("COM8 - Sent")
+            ],
             [
                 "COM8 - Wait 10 ms",
                 "COM8 - Sent: CR",
@@ -437,22 +446,18 @@ class ResetSequenceSuccessTests(FakeSerialTests):
         )
         self.assertIn(f"COM8 - Received: {MB607_EXPECT}", logs)
 
-    def test_legacy_initialize_message_and_expect_unchanged(self):
-        device = {
-            "commands": {
-                "initialize": {
-                    "message": "\r\r",
-                    "pause_ms": 10,
-                    "expect": "Enter command",
-                    "timeout_ms": 500,
-                }
-            }
+    def test_send_then_pause_then_pass_expect(self):
+        step = {
+            "steps": [{"send": "\r\r", "pause_ms": 10}],
+            "pass": {"expect": "Enter command", "timeout_ms": 500},
+            "retries": 0,
+            "on_fail": "stop",
         }
         FakeSerial.response = b"xx Enter command yy"
         ser = FakeSerial("COM8")
         logs = []
-        ok, received, error = run_initialize_sequence(
-            ser, device, port="COM8", log=logs.append, sleep=lambda _s: None
+        ok, received, error, _match = run_sequence_step(
+            ser, step, port="COM8", log=logs.append, sleep=lambda _s: None
         )
         self.assertTrue(ok)
         self.assertIsNone(error)
@@ -461,20 +466,73 @@ class ResetSequenceSuccessTests(FakeSerialTests):
         self.assertIn("COM8 - Received: Enter command", logs)
         self.assertIn("Enter command", received)
 
-    def test_legacy_initialize_without_expect_is_noop_for_helper(self):
+    def test_null_sequence_is_a_noop(self):
         device = {
-            "commands": {
-                "initialize": {"message": "AT\r", "pause_ms": 1000},
-                "identify": {"message": "AT+GMM\r", "pause_ms": 2000},
+            "sequence": {
+                "power_on": None,
+                "hw_init": None,
+                "identify": None,
+                "power_off": None,
             }
         }
         ser = FakeSerial("COM8")
-        ok, received, error = run_initialize_sequence(ser, device, port="COM8")
-        self.assertTrue(ok)
+        match, received, error = run_device_sequence(ser, device, port="COM8")
+        self.assertIsNone(match)
         self.assertEqual(received, "")
         self.assertIsNone(error)
         self.assertEqual(ser.written, [])
-        self.assertEqual(command_steps(device), [("AT\r", 1.0), ("AT+GMM\r", 2.0)])
+
+    def test_retries_are_extra_tries_of_the_whole_step(self):
+        step = {
+            "steps": [{"send": "A\r", "pause_ms": 0}],
+            "pass": {"regex": "NEVER"},
+            "retries": 2,
+            "on_fail": "stop",
+        }
+        FakeSerial.response = b"nope"
+        ser = FakeSerial("COM8")
+        ok, _received, error, match = run_sequence_step(
+            ser, step, port="COM8", sleep=lambda _s: None
+        )
+        self.assertFalse(ok)
+        self.assertIsNone(error)
+        self.assertIsNone(match)
+        self.assertEqual(ser.written, [b"A\r", b"A\r", b"A\r"])
+
+    def test_power_off_runs_after_on_fail_stop(self):
+        self.assertTrue(POWER_OFF_ALWAYS_RUNS)
+        device = {
+            "sequence": {
+                "power_on": None,
+                "hw_init": {
+                    "steps": [{"send": "INIT\r", "pause_ms": 0}],
+                    "pass": {"expect": "READY", "timeout_ms": 0},
+                    "retries": 0,
+                    "on_fail": "stop",
+                },
+                "identify": {
+                    "steps": [{"send": "ID\r", "pause_ms": 0}],
+                    "pass": {"regex": "OK"},
+                    "retries": 0,
+                    "on_fail": "stop",
+                },
+                "power_off": {
+                    "steps": [{"send": "OFF\r", "pause_ms": 0}],
+                    "pass": {},
+                    "retries": 0,
+                    "on_fail": "stop",
+                },
+            }
+        }
+        FakeSerial.response = b""
+        ser = FakeSerial("COM8")
+        match, _received, error = run_device_sequence(
+            ser, device, port="COM8", sleep=lambda _s: None
+        )
+        self.assertIsNone(match)
+        self.assertIsNotNone(error)
+        self.assertEqual(ser.written, [b"INIT\r", b"OFF\r"])
+        self.assertNotIn(b"ID\r", ser.written)
 
     def test_rts_reset_pulses_rts_not_dtr(self):
         FakeSerial.response = b"HELLO"
@@ -488,19 +546,31 @@ class ResetSequenceSuccessTests(FakeSerialTests):
                 "stopbits": 1,
                 "bytesize": 8,
             },
-            "commands": {
-                "reset": {
-                    "line": "RTS",
-                    "run_state": "High",
-                    "reset_state": "Low",
-                    "pulse_ms": 50,
-                    "wait_for": "",
-                    "timeout_ms": 0,
+            "sequence": {
+                "power_on": None,
+                "hw_init": {
+                    "steps": [
+                        {
+                            "pulse": "RTS",
+                            "run_state": "High",
+                            "reset_state": "Low",
+                            "pulse_ms": 50,
+                        }
+                    ],
+                    "pass": {},
+                    "retries": 0,
+                    "on_fail": "stop",
                 },
-                "initialize": {"message": "", "pause_ms": 0},
-                "identify": {"message": "I\r", "pause_ms": 0},
+                "identify": {
+                    "steps": [{"send": "I\r", "pause_ms": 0}],
+                    "pass": {"regex": "HELLO"},
+                    "device_column": "{model}",
+                    "append_response": False,
+                    "retries": 0,
+                    "on_fail": "stop",
+                },
+                "power_off": None,
             },
-            "response": {"regex": "HELLO", "device_column": "{model}"},
         }
         app = _bare_app()
         app._log = MagicMock()
@@ -524,11 +594,22 @@ class ResetSequenceSuccessTests(FakeSerialTests):
         self.assertIn("COM4 - RTS reset pulse 50 ms", _log_lines(app._log))
         self.assertEqual(ser.written, [b"I\r"])
 
-    def test_run_reset_sequence_helper_without_reset_is_noop(self):
+    def test_blank_sequence_does_not_touch_control_lines(self):
         ser = FakeSerial("COM8")
         ser.events.clear()
-        ok, received, error = run_reset_sequence(ser, {"commands": {}}, port="COM8")
-        self.assertTrue(ok)
+        match, received, error = run_device_sequence(
+            ser,
+            {
+                "sequence": {
+                    "power_on": None,
+                    "hw_init": None,
+                    "identify": None,
+                    "power_off": None,
+                }
+            },
+            port="COM8",
+        )
+        self.assertIsNone(match)
         self.assertEqual(received, "")
         self.assertIsNone(error)
         self.assertEqual(ser.events, [])

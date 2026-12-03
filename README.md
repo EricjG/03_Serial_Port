@@ -22,7 +22,7 @@ pip install -r requirements.txt
 ## How to run
 
 - Serial port / device picker: double-click `run.bat`, or run `python serial_port_app.py`
-- Device editor: `python device_editor.py`
+- Device editor: moved out of this repo. It now lives in GitHub repo `EricjG/Serial-Port-Device-Testing`.
 
 ## Tests
 
@@ -42,7 +42,7 @@ Three JSON files sit in this folder (a later change will move them to a shared d
 
 | File | Role | Lookup |
 |---|---|---|
-| `devices.json` | How to identify a device on a port (commands, regex) | unchanged |
+| `devices.json` | How to identify a device on a port (`sequence`, regex) | unchanged |
 | `serial_ports.json` | USB-serial **chip** catalog (port hardware) | Port VID/PID. If `pid` is omitted, any PID from that VID matches |
 | `devices_info.json` | What the **device** is and supports (no detection commands) | `manufacturer` + `model` (same strings as `devices.json`) |
 
@@ -64,7 +64,7 @@ Device: MUX Wiring MB607 115200 8N1 (0x10C4/0xEA60): Matched
 
 Results: `Matched`, `No response`, `No match: '<first ~30 chars, repr-escaped>'`, `Skipped, port ID doesn't match`, or `Error: <short msg>`. In Use ports still get a one-line skip under their `Port:` header. Ports this app has **Open** are never probed by Scan Ports, Scan Devices, auto-scan, or retest: one `Port:` header then `Skipped, port is Open`, and the Open row (status and device info) stays as-is. Identify on the open port still probes that one device.
 
-Identified rows (and Open rows that still have that identified device) show manufacturer, model, and short description from `devices_info.json` when present (falling back field-by-field to `devices.json`). If `response.append_response` is true, the formatted `device_column` is appended after that name, separated by ` - ` (for example `MUX Wiring MB607 Body Control Module - Revision 1.01`). If it is false, the response text is never shown. The bottom Device Status field uses the same string.
+Identified rows (and Open rows that still have that identified device) show manufacturer, model, and short description from `devices_info.json` when present (falling back field-by-field to `devices.json`). If `sequence.identify.append_response` is true, the formatted `device_column` is appended after that name, separated by ` - ` (for example `MUX Wiring MB607 Body Control Module - Revision 1.01`). If it is false, the response text is never shown. The bottom Device Status field uses the same string.
 
 **Select** prints JSON of the open-port specs plus the identified device, then quits. The object has only `port`, `baud`, `data_bits`, `stop_bits`, `parity`, `flow_control`, and `device`. `device` is `{manufacturer, model, short_description}` after Identify/Scan confirms a device, or `null` if none was identified. If no port is chosen, `"port"` is `null` and the window stays open. **Exit** (and the window X) still prints `{"result": null}`. Run from a terminal (`run.bat`) so you can see that JSON.
 
@@ -88,17 +88,14 @@ Example after identifying a SIM7080 on COM3:
 
 ## devices.json fields
 
-Each item under `"devices"` describes how to find one piece of equipment. Old files still load: `pause` is treated as seconds, a single `baudrate` becomes a one-item list, and decimal VID/PID values are accepted. Do not strip `type` / `short_description` / `long_description` from this file; identify templates still use them. The Select JSON `device` block uses only `manufacturer`, `model`, and `short_description` (prefer a `devices_info.json` match, then these fields).
+Each item under `"devices"` describes how to find one piece of equipment. A single `baudrate` still becomes a one-item list, and decimal VID/PID values are still accepted. The old `commands` / `response` shape is not loaded: Device Status shows that `devices.json` is invalid and the app does not crash. Do not strip `type` / `short_description` / `long_description` from this file; identify templates still use them. The Select JSON `device` block uses only `manufacturer`, `model`, and `short_description` (prefer a `devices_info.json` match, then these fields).
 
 - `manufacturer`, `model` — name. `type` is optional free text (not a fixed list).
 - `short_description`, `long_description` — notes. The Device dropdown shows `Manufacturer  model  115,200 Baud` (first listed baud). `long_description` is not in that dropdown.
-- `controllers` — USB-serial chips this device may sit behind (one or more `{vid, pid?}` pairs). `vid` / `pid` are hex strings (`"0x10C4"`). Scan Devices and Identify only try that device on ports whose VID matches, and whose PID matches when the controller lists one. If `pid` is omitted on a controller, any product ID from that vendor matches. If `controllers` is missing, empty, null, or has no usable `vid` values, the device is tried on **every** available port. The Device dropdown lists the full catalog (it is not filtered by the open port). The device editor **Port VID:PID** field is comma-separated hex (`0403:6001, 10C4`); PID is optional; `0x` is optional; blank saves `[]`.
+- `controllers` — USB-serial chips this device may sit behind (one or more `{vid, pid?}` pairs). `vid` / `pid` are hex strings (`"0x10C4"`). Scan Devices and Identify only try that device on ports whose VID matches, and whose PID matches when the controller lists one. If `pid` is omitted on a controller, any product ID from that vendor matches. If `controllers` is missing, empty, null, or has no usable `vid` values, the device is tried on **every** available port. The Device dropdown lists the full catalog (it is not filtered by the open port).
 - `serial_parameters.baud_rates` — baud values tried in order (bps) when identifying the device. The picker's Baud **dropdown** is **not** this list; it comes from `serial_ports.json` as described above. Also `data_bits`, `parity` (`None` / `Even` / …), `stop_bits`, `flow_control`.
-- `commands.reset` — optional. If present, Identify/Scan pulses a control line **before** initialize: set `reset_state`, wait `pulse_ms`, return to `run_state`, then read until `wait_for` is seen or `timeout_ms`. `wait_for` is a case-insensitive substring of the **accumulated** receive buffer (extra text around the prompt is fine; a match may span reads). Optional `wait_for_regex` is a case-insensitive regex on that same buffer. If both are set, both must match. MB607 uses substring only (`Press CR key for command Debug Mode`) — no regex. `line` is `DTR` or `RTS`. `run_state` / `reset_state` are TTL `High` / `Low` (pyserial inverts: `ser.dtr=True` / `ser.rts=True` drives the pin LOW). Devices without `reset` identify exactly as before. The Device Editor has a **Reset** box; blank **Reset Line** means no reset; **Wait For Regex** is optional.
-- `commands.initialize` / `commands.identify` — `identify` is still `message` + `pause_ms` (empty message skipped). `initialize` may use that same old form, or a `steps` list of timed sends. Each step is `{"pause_ms": N}` and/or `{"send": "..."}` (send first when both are in one object). After the steps, `expect` is a case-insensitive substring of everything received during those sends/waits; if it is not there yet, Identify waits up to `timeout_ms` (or `pause_ms` if `timeout_ms` is omitted). If `steps` is present it is used instead of a single `message`. Other devices can keep `message` / `pause_ms` with no `steps`. The Device Editor has **Initialize Steps** (one `wait N` or `send ...` line per step, `\r` / `\n` allowed), plus **Initialize Expect** and **Initialize Timeout**.
-- `response.regex` — pattern that must appear in the reply. Named groups like `(?P<revision>...)` are allowed.
-- `response.device_column` — filled from regex groups and device fields (for example `Revision {revision}`). Used only when `append_response` is true.
-- `response.append_response` — `true` or `false` (default `false`). When true, Connected Device / Device Status is `manufacturer model short_description - <device_column>`. When false, the response text is never shown. The device editor checkbox is **Show response after device name**.
+- `sequence` — four keys, always present, run in order: `power_on`, `hw_init`, `identify`, `power_off`. `null` skips that step. A used step is `{steps, pass, retries, on_fail}`. Each item in `steps` is `send`, then `pause_ms`, then wait up to `timeout_ms` for `expect`, or a `pulse` (`DTR` or `RTS` held at `reset_state` for `pulse_ms`, then returned to `run_state`). An empty `send` is not written. `pass` is expect text or a Python regex, read after the last item within `timeout_ms`. `retries` is extra tries of the whole step (`retries` 2 means up to 3 attempts). `on_fail` is `"stop"` or `"continue"`. `identify.pass.regex` may use named groups. `identify.device_column` is the list text. `identify.append_response` adds that text after the device name. All times are milliseconds. **Assumption (still open with Eric):** `power_off` always runs when the device defines it, even after an earlier step failed with `on_fail` `"stop"`. A DTR pulse is skipped, with the existing handshake message, when DTR is the flow-control line.
+- `identify.append_response` — `true` or `false`. When true, Connected Device / Device Status is `manufacturer model short_description - <device_column>`. When false, the response text is never shown.
 
 Example:
 
@@ -120,36 +117,40 @@ Example:
         "stop_bits": 1,
         "flow_control": "None"
       },
-      "commands": {
-        "reset": {
-          "line": "DTR",
-          "run_state": "High",
-          "reset_state": "Low",
-          "pulse_ms": 100,
-          "wait_for": "Press CR key for command Debug Mode",
-          "timeout_ms": 1000
-        },
-        "initialize": {
+      "sequence": {
+        "power_on": null,
+        "hw_init": {
           "steps": [
+            {"pulse": "DTR", "run_state": "High", "reset_state": "Low", "pulse_ms": 100,
+             "expect": "Press CR key for command Debug Mode", "timeout_ms": 1000},
             {"pause_ms": 10},
-            {"send": "\r"},
-            {"pause_ms": 10},
-            {"send": "debug\r"},
-            {"pause_ms": 10},
-            {"send": "\r"},
-            {"pause_ms": 100}
+            {"send": "\r", "pause_ms": 10},
+            {"send": "debug\r", "pause_ms": 10},
+            {"send": "\r", "pause_ms": 100}
           ],
-          "expect": "Enter Command",
-          "timeout_ms": 1000
+          "pass": {"expect": "Enter Command", "timeout_ms": 1000},
+          "retries": 3,
+          "on_fail": "stop"
         },
-        "identify": {"message": "I\r", "pause_ms": 1000}
-      },
-      "response": {
-        "regex": "RevP(?P<revision>\\d+\\.\\d+)\\s+(?P<date>\\d+/\\d+/\\d+)",
-        "device_column": "Revision {revision}",
-        "append_response": true
+        "identify": {
+          "steps": [{"send": "I\r", "pause_ms": 1000}],
+          "pass": {"regex": "RevP(?P<revision>\\d+\\.\\d+)\\s+(?P<date>\\d+/\\d+/\\d+)"},
+          "device_column": "Revision {revision}",
+          "append_response": true,
+          "retries": 3,
+          "on_fail": "stop"
+        },
+        "power_off": null
       }
     }
   ]
 }
 ```
+
+## serial_ports.json hardware
+
+Every catalog entry, including the Unknown Port `0x0000:0x0000` row (and the row written when the file is missing), has the same default DB9 block: `total_pins` 9, `interfaces` `["DB9-Male"]`, pins 1–9 `DCD`, `RXD`, `TXD`, `DTR`, `GND`, `DSR`, `RTS`, `CTS`, `RI`. Voltage is `"±12"` except GND `"0.0"`. Current is `"NA"`. There is no `signal_lines` field.
+
+## devices_info.json hardware
+
+Every device has a `hardware` key. MB607 is the 8-pin SIP-Male list (`TX`, `RX`, `GND`, `PWR`, `nRST`, `NA`, `NA`, `CH08`) with the voltages and currents in the file. SIM7080, HMP4040, and S-Woom32 are `"hardware": null` until pins are known. Errors in this file are still only logged.

@@ -18,20 +18,29 @@
         "stop_bits": 1,
         "flow_control": "None"
       },
-      "commands": {
-        "initialize": {
-          "message": "AT\r",
-          "pause_ms": 1000
+      "sequence": {
+        "power_on": null,
+        "hw_init": {
+          "steps": [
+            {"send": "AT\r", "pause_ms": 1000}
+          ],
+          "pass": {},
+          "retries": 0,
+          "on_fail": "stop"
         },
         "identify": {
-          "message": "AT+GMM\r",
-          "pause_ms": 2000
-        }
-      },
-      "response": {
-        "regex": "SIMCOM_(?P<model>SIM7080)",
-        "device_column": "{manufacturer} {model}",
-        "append_response": false
+          "steps": [
+            {"send": "AT+GMM\r", "pause_ms": 2000}
+          ],
+          "pass": {
+            "regex": "SIMCOM_(?P<model>SIM7080)"
+          },
+          "device_column": "{manufacturer} {model}",
+          "append_response": false,
+          "retries": 0,
+          "on_fail": "stop"
+        },
+        "power_off": null
       }
     },
     {
@@ -57,37 +66,40 @@
         "stop_bits": 1,
         "flow_control": "None"
       },
-      "commands": {
-        "reset": {
-          "line": "DTR",
-          "run_state": "High",
-          "reset_state": "Low",
-          "pulse_ms": 100,
-          "wait_for": "Press CR key for command Debug Mode",
-          "timeout_ms": 1000
-        },
-        "initialize": {
+      "sequence": {
+        "power_on": null,
+        "hw_init": {
           "steps": [
+            {
+              "pulse": "DTR",
+              "run_state": "High",
+              "reset_state": "Low",
+              "pulse_ms": 100,
+              "expect": "Press CR key for command Debug Mode",
+              "timeout_ms": 1000
+            },
             {"pause_ms": 10},
-            {"send": "\r"},
-            {"pause_ms": 10},
-            {"send": "debug\r"},
-            {"pause_ms": 10},
-            {"send": "\r"},
-            {"pause_ms": 100}
+            {"send": "\r", "pause_ms": 10},
+            {"send": "debug\r", "pause_ms": 10},
+            {"send": "\r", "pause_ms": 100}
           ],
-          "expect": "Enter Command",
-          "timeout_ms": 1000
+          "pass": {"expect": "Enter Command", "timeout_ms": 1000},
+          "retries": 3,
+          "on_fail": "stop"
         },
         "identify": {
-          "message": "I\r",
-          "pause_ms": 1000
-        }
-      },
-      "response": {
-        "regex": "RevP(?P<revision>\\d+\\.\\d+)\\s+(?P<date>\\d+/\\d+/\\d+)",
-        "device_column": "Revision {revision}",
-        "append_response": true
+          "steps": [
+            {"send": "I\r", "pause_ms": 1000}
+          ],
+          "pass": {
+            "regex": "RevP(?P<revision>\\d+\\.\\d+)\\s+(?P<date>\\d+/\\d+/\\d+)"
+          },
+          "device_column": "Revision {revision}",
+          "append_response": true,
+          "retries": 3,
+          "on_fail": "stop"
+        },
+        "power_off": null
       }
     },
     {
@@ -108,20 +120,29 @@
         "stop_bits": 1,
         "flow_control": "None"
       },
-      "commands": {
-        "initialize": {
-          "message": "",
-          "pause_ms": 1000
+      "sequence": {
+        "power_on": null,
+        "hw_init": {
+          "steps": [
+            {"pause_ms": 1000}
+          ],
+          "pass": {},
+          "retries": 0,
+          "on_fail": "stop"
         },
         "identify": {
-          "message": "*idn?\r",
-          "pause_ms": 1000
-        }
-      },
-      "response": {
-        "regex": "(?P<manufacturer>Rohde & Schwarz), (?P<model>HMP4040), (?P<serial>\\d+), (?P<firmware>\\d+\\.\\d+)",
-        "device_column": "{manufacturer} {model} (S/N: {serial}, FW: {firmware})",
-        "append_response": false
+          "steps": [
+            {"send": "*idn?\r", "pause_ms": 1000}
+          ],
+          "pass": {
+            "regex": "(?P<manufacturer>Rohde & Schwarz), (?P<model>HMP4040), (?P<serial>\\d+), (?P<firmware>\\d+\\.\\d+)"
+          },
+          "device_column": "{manufacturer} {model} (S/N: {serial}, FW: {firmware})",
+          "append_response": false,
+          "retries": 0,
+          "on_fail": "stop"
+        },
+        "power_off": null
       }
     },
     {
@@ -142,20 +163,29 @@
         "stop_bits": 1,
         "flow_control": "None"
       },
-      "commands": {
-        "initialize": {
-          "message": "",
-          "pause_ms": 1000
+      "sequence": {
+        "power_on": null,
+        "hw_init": {
+          "steps": [
+            {"send": "", "pause_ms": 1000}
+          ],
+          "pass": {},
+          "retries": 0,
+          "on_fail": "stop"
         },
         "identify": {
-          "message": "",
-          "pause_ms": 1000
-        }
-      },
-      "response": {
-        "regex": "",
-        "device_column": "{manufacturer} {model}",
-        "append_response": false
+          "steps": [
+            {"send": "", "pause_ms": 1000}
+          ],
+          "pass": {
+            "regex": ""
+          },
+          "device_column": "{manufacturer} {model}",
+          "append_response": false,
+          "retries": 0,
+          "on_fail": "stop"
+        },
+        "power_off": null
       }
     }
   ]

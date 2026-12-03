@@ -29,6 +29,32 @@ UNKNOWN_UART_PID = "0x0000"
 UNKNOWN_UART_MANUFACTURER = "Unknown"
 UNKNOWN_UART_MODEL = "Port"
 
+# Default DB9 / DE-9 RS-232 DTE block (deck slide 9). Every serial_ports.json
+# entry uses this, including the Unknown Port row written when the file is missing.
+DEFAULT_DB9_PINS = (
+    ("DCD", 1, "±12"),
+    ("RXD", 2, "±12"),
+    ("TXD", 3, "±12"),
+    ("DTR", 4, "±12"),
+    ("GND", 5, "0.0"),
+    ("DSR", 6, "±12"),
+    ("RTS", 7, "±12"),
+    ("CTS", 8, "±12"),
+    ("RI", 9, "±12"),
+)
+
+
+def default_db9_hardware():
+    """Standard DB9-Male hardware block shared by every serial_ports.json entry."""
+    return {
+        "total_pins": 9,
+        "interfaces": ["DB9-Male"],
+        "pins": [
+            {"signal": signal, "pin": pin, "voltage": voltage, "current": "NA"}
+            for signal, pin, voltage in DEFAULT_DB9_PINS
+        ],
+    }
+
 
 def unknown_uart_ic_entry():
     """Fallback serial_ports.json row for ports with no VID:PID match."""
@@ -46,6 +72,7 @@ def unknown_uart_ic_entry():
             "parity": ["None", "Odd", "Even", "Mark", "Space"],
             "flow_control": ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
         },
+        "hardware": default_db9_hardware(),
     }
 
 
@@ -157,8 +184,8 @@ def connected_device_label(device):
 
 
 def format_device_column(device, match_groups=None):
-    """Fill response.device_column from device fields and regex named groups."""
-    response = device.get("response") or {}
+    """Fill identify device_column from device fields and regex named groups."""
+    response = _response_view(device)
     template = (response.get("device_column") or "").strip()
     values = {key: device.get(key) or "" for key in _DEVICE_FORMAT_KEYS}
     if match_groups:
@@ -290,89 +317,6 @@ def scan_controller_ids(device, vid=None, pid=None):
             if cpid is None or port_pid is None or cpid == port_pid:
                 return (cvid, cpid)
     return controllers[0]
-
-
-def _parse_hex_id_token(text):
-    """USB ID as int from hex with or without 0x (editor field tokens)."""
-    if text is None:
-        return None
-    token = str(text).strip()
-    if not token or token.lower() == "unknown":
-        return None
-    try:
-        return int(token, 16)
-    except ValueError:
-        return None
-
-
-def parse_controllers_text(text):
-    """Parse '0403:6001, 10C4' into controllers [{'vid': '0x0403', 'pid': '0x6001'}, ...].
-
-    Comma-separated entries. PID is optional. Hex with or without 0x.
-    Blank or whitespace is []. Invalid tokens are skipped.
-    """
-    if text is None:
-        return []
-    entries = []
-    for part in str(text).split(","):
-        part = part.strip()
-        if not part:
-            continue
-        if ":" in part:
-            left, right = part.split(":", 1)
-            vid = _parse_hex_id_token(left)
-            pid = _parse_hex_id_token(right)
-        else:
-            vid = _parse_hex_id_token(part)
-            pid = None
-        if vid is None:
-            continue
-        entry = {"vid": format_usb_id(vid)}
-        if pid is not None:
-            formatted_pid = format_usb_id(pid)
-            if formatted_pid is not None:
-                entry["pid"] = formatted_pid
-        entries.append(entry)
-    return entries
-
-
-def format_controllers_text(controllers):
-    """controllers list -> '0x0403:0x6001, 0x10C4'. Blank if none."""
-    parts = []
-    for item in controllers or []:
-        if not isinstance(item, dict):
-            continue
-        vid = format_usb_id(item.get("vid"))
-        if vid is None:
-            continue
-        pid = format_usb_id(item.get("pid"))
-        parts.append(f"{vid}:{pid}" if pid else vid)
-    return ", ".join(parts)
-
-
-def controllers_field_text(device):
-    """Editor Port VID:PID value from controllers (or old vendor_ids)."""
-    return format_controllers_text(_migrate_controllers(device or {}))
-
-
-def command_steps(device, keys=("initialize", "identify")):
-    """(message, pause_seconds) for initialize then identify. Empty messages are skipped."""
-    commands = device.get("commands") or {}
-    steps = []
-    for key in keys:
-        command = commands.get(key) or {}
-        if not isinstance(command, dict):
-            continue
-        message = command.get("message")
-        if message is None or message == "":
-            continue
-        pause_ms = command.get("pause_ms", 0)
-        try:
-            pause_s = max(0.0, float(pause_ms) / 1000.0)
-        except (TypeError, ValueError):
-            pause_s = 0.0
-        steps.append((str(message), pause_s))
-    return steps
 
 
 def _normalize_ttl(value):
@@ -528,195 +472,377 @@ def wait_for_text(ser, needle, timeout_ms, sleep=time.sleep, initial=""):
     )
 
 
-def reset_command(device):
-    """Normalized commands.reset dict, or None when the device has no reset."""
-    commands = (device or {}).get("commands") if isinstance(device, dict) else None
-    if not isinstance(commands, dict):
-        return None
-    reset = commands.get("reset")
-    return reset if isinstance(reset, dict) else None
+SEQUENCE_KEYS = ("power_on", "hw_init", "identify", "power_off")
+
+# ASSUMPTION (still open with Eric, 2026-12-02):
+# power_off ALWAYS runs when the device defines it, even after an earlier
+# step failed with on_fail "stop". Do not change this without Eric's answer.
+POWER_OFF_ALWAYS_RUNS = True
 
 
-def initialize_expect(device):
-    """(expect_text_or_None, timeout_ms) from commands.initialize."""
-    commands = (device or {}).get("commands") if isinstance(device, dict) else None
-    if not isinstance(commands, dict):
-        return None, 0
-    init = commands.get("initialize")
-    if not isinstance(init, dict):
-        return None, 0
-    expect = init.get("expect")
-    if expect is None:
-        text = ""
-    else:
-        text = str(expect)
-    if not text:
-        return None, 0
-    if "timeout_ms" in init and init["timeout_ms"] is not None:
-        timeout_ms = max(0, _as_int(init["timeout_ms"], 0) or 0)
-    else:
-        timeout_ms = max(0, _as_int(init.get("pause_ms"), 0) or 0)
-    return text, timeout_ms
+def _response_view(device):
+    """device_column / append_response / regex from sequence.identify.
+
+    A device dict that still carries the old response object (tests and
+    callers that only format a label) is used when identify is absent.
+    """
+    if not isinstance(device, dict):
+        return {}
+    sequence = device.get("sequence")
+    if isinstance(sequence, dict) and isinstance(sequence.get("identify"), dict):
+        block = sequence["identify"]
+        pass_spec = block.get("pass") if isinstance(block.get("pass"), dict) else {}
+        regex = pass_spec.get("regex")
+        return {
+            "regex": "" if regex is None else str(regex),
+            "device_column": block.get("device_column") or "",
+            "append_response": _as_bool(block.get("append_response"), False),
+        }
+    response = device.get("response")
+    if isinstance(response, dict):
+        return response
+    return {}
 
 
-def initialize_steps(device):
-    """Normalized commands.initialize.steps, or None when using message/pause_ms."""
-    commands = (device or {}).get("commands") if isinstance(device, dict) else None
-    if not isinstance(commands, dict):
-        return None
-    init = commands.get("initialize")
-    if not isinstance(init, dict):
-        return None
-    steps = init.get("steps")
-    if isinstance(steps, list) and steps:
-        return steps
-    return None
+def _normalize_step_item(item):
+    """One steps[] item: pulse, or send / pause_ms / expect."""
+    if not isinstance(item, dict) or not item:
+        return None, "sequence step item is empty"
+    if "pulse" in item:
+        line = str(item.get("pulse") or "").strip().upper()
+        if line not in RESET_LINES:
+            return None, f"pulse {line!r} is not DTR or RTS"
+        run_state = _normalize_ttl(item.get("run_state"))
+        reset_state = _normalize_ttl(item.get("reset_state"))
+        if run_state is None or reset_state is None:
+            return None, "pulse run_state and reset_state must be High or Low"
+        pulse = {
+            "pulse": line,
+            "run_state": run_state,
+            "reset_state": reset_state,
+            "pulse_ms": max(0, _as_int(item.get("pulse_ms"), 0) or 0),
+        }
+        if item.get("expect") not in (None, ""):
+            pulse["expect"] = str(item.get("expect"))
+        if "timeout_ms" in item and item.get("timeout_ms") is not None:
+            pulse["timeout_ms"] = max(0, _as_int(item.get("timeout_ms"), 0) or 0)
+        return pulse, None
+    step = {}
+    if "send" in item:
+        send = item.get("send")
+        step["send"] = "" if send is None else str(send)
+    if "pause_ms" in item:
+        step["pause_ms"] = max(0, _as_int(item.get("pause_ms"), 0) or 0)
+    if item.get("expect") not in (None, ""):
+        step["expect"] = str(item.get("expect"))
+    if "timeout_ms" in item and item.get("timeout_ms") is not None:
+        step["timeout_ms"] = max(0, _as_int(item.get("timeout_ms"), 0) or 0)
+    if "send" not in step and "pause_ms" not in step:
+        return None, "sequence step item needs send, pause_ms, or pulse"
+    return step, None
 
 
-def format_init_steps_text(steps):
-    """Editor text: one `wait N` / `send ...` line per step."""
-    lines = []
-    for step in steps or []:
-        if not isinstance(step, dict):
-            continue
-        if "send" in step:
-            payload = "" if step.get("send") is None else str(step.get("send"))
-            escaped = (
-                payload.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
-            )
-            lines.append(f"send {escaped}")
-        if "pause_ms" in step:
-            lines.append(f"wait {max(0, _as_int(step.get('pause_ms'), 0) or 0)}")
-    return "\n".join(lines)
-
-
-def parse_init_steps_text(text):
-    """Parse editor text into initialize.steps. Blank → []."""
-    steps = []
-    if text is None:
-        return steps
-    for raw in str(text).splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        lower = line.lower()
-        if lower.startswith("wait ") or lower.startswith("pause_ms "):
-            number = line.split(None, 1)[1].strip()
-            steps.append({"pause_ms": max(0, _as_int(number, 0) or 0)})
-            continue
-        if lower.startswith("send "):
-            payload = line.split(None, 1)[1]
+def _normalize_pass(pass_spec):
+    if pass_spec is None:
+        pass_spec = {}
+    if not isinstance(pass_spec, dict):
+        return None, "pass must be an object"
+    out = {}
+    if pass_spec.get("expect") not in (None, ""):
+        out["expect"] = str(pass_spec.get("expect"))
+    if "timeout_ms" in pass_spec and pass_spec.get("timeout_ms") is not None:
+        out["timeout_ms"] = max(0, _as_int(pass_spec.get("timeout_ms"), 0) or 0)
+    if "regex" in pass_spec and pass_spec.get("regex") is not None:
+        regex = str(pass_spec.get("regex"))
+        if regex:
             try:
-                payload = payload.encode("utf-8").decode("unicode_escape")
-            except UnicodeDecodeError:
-                pass
-            steps.append({"send": payload})
+                re.compile(regex)
+            except re.error as exc:
+                return None, f"invalid pass.regex: {exc}"
+        out["regex"] = regex
+    return out, None
+
+
+def _normalize_step(step, *, identify=False):
+    if not isinstance(step, dict):
+        return None, "step must be an object or null"
+    if not isinstance(step.get("steps"), list):
+        return None, "step needs steps[]"
+    items = []
+    for item in step["steps"]:
+        normalized, error = _normalize_step_item(item)
+        if error:
+            return None, error
+        items.append(normalized)
+    pass_spec, error = _normalize_pass(step.get("pass", {}))
+    if error:
+        return None, error
+    if "retries" not in step or isinstance(step.get("retries"), bool):
+        return None, "step needs retries (extra tries of the whole step)"
+    retries = _as_int(step.get("retries"))
+    if retries is None or retries < 0:
+        return None, "retries must be an integer >= 0"
+    on_fail = step.get("on_fail")
+    if on_fail not in ("stop", "continue"):
+        return None, 'on_fail must be "stop" or "continue"'
+    out = {
+        "steps": items,
+        "pass": pass_spec,
+        "retries": retries,
+        "on_fail": on_fail,
+    }
+    if identify or "device_column" in step or "append_response" in step:
+        out["device_column"] = "" if step.get("device_column") is None else str(
+            step.get("device_column")
+        )
+        out["append_response"] = _as_bool(step.get("append_response"), False)
+    return out, None
+
+
+def _normalize_sequence(sequence):
+    """All four keys, each null or {steps, pass, retries, on_fail}."""
+    if not isinstance(sequence, dict):
+        return None, "sequence must be an object"
+    missing = [key for key in SEQUENCE_KEYS if key not in sequence]
+    if missing:
+        return None, "sequence missing " + ", ".join(missing)
+    out = {}
+    for key in SEQUENCE_KEYS:
+        value = sequence.get(key)
+        if value is None:
+            out[key] = None
             continue
-        if lower.startswith("send"):
-            steps.append({"send": ""})
-    return steps
+        normalized, error = _normalize_step(value, identify=(key == "identify"))
+        if error:
+            return None, f"{key}: {error}"
+        out[key] = normalized
+    return out, None
 
 
-def run_initialize_sequence(ser, device, port="?", log=None, sleep=time.sleep):
-    """Run initialize.steps (or legacy message) then wait for expect.
+def _blank_sequence():
+    return {key: None for key in SEQUENCE_KEYS}
 
-    Returns (ok, received, error). Devices with neither steps nor expect
-    return (True, '', None) and do nothing — caller uses command_steps.
-    """
-    commands = (device or {}).get("commands") if isinstance(device, dict) else None
-    init = commands.get("initialize") if isinstance(commands, dict) else None
-    if not isinstance(init, dict):
-        return True, "", None
-    steps = initialize_steps(device)
-    expect, timeout_ms = initialize_expect(device)
-    if not steps and not expect:
-        return True, "", None
-    buf = ""
-    if steps:
-        for step in steps:
-            if not isinstance(step, dict):
-                continue
-            if "send" in step:
-                message = "" if step.get("send") is None else str(step.get("send"))
-                ser.write(message.encode())
-                if callable(log):
-                    log(f"{port} - Sent: {format_sent_message(message)}")
-                buf += read_available(ser)
-            if "pause_ms" in step:
-                pause_ms = max(0, _as_int(step.get("pause_ms"), 0) or 0)
-                if callable(log):
-                    log(f"{port} - Wait {pause_ms} ms")
-                if pause_ms:
-                    sleep(pause_ms / 1000.0)
-                buf += read_available(ser)
-    else:
-        message = init.get("message") or ""
-        if message:
-            ser.write(str(message).encode())
-            if callable(log):
-                log(f"{port} - Sent: {format_sent_message(message)}")
-            buf += read_available(ser)
-    if not expect:
-        return True, buf, None
-    if prompt_found(buf, expect, ""):
-        if callable(log):
-            log(f"{port} - Received: {matched_text(buf, expect)}")
-        return True, buf, None
-    found, buf = wait_for_prompt(
-        ser, timeout_ms, sleep=sleep, wait_for=expect, initial=buf
-    )
-    if found:
-        if callable(log):
-            log(f"{port} - Received: {matched_text(buf, expect)}")
-        return True, buf, None
-    error = f"timeout waiting for {expect!r}"
+
+def _log_line(log, msg):
     if callable(log):
-        log(f"{port} - Timeout waiting for {expect!r}")
-    return False, buf, error
+        log(msg)
 
 
-def run_reset_sequence(ser, device, port="?", log=None, sleep=time.sleep):
-    """Pulse the reset line, then wait for wait_for. (ok, received, error).
+def _wait_for_regex(ser, pattern, timeout_ms, sleep=time.sleep, initial=""):
+    """Case-sensitive regex on the accumulated buffer, within timeout_ms.
 
-    Devices without commands.reset return (True, '', None) and do nothing.
+    timeout_ms 0 reads whatever is already waiting and does not poll.
+    Returns (found, buffer, match_or_None).
     """
-    reset = reset_command(device)
-    if not reset:
-        return True, "", None
-    line = reset.get("line") or "DTR"
+    buf = "" if initial is None else str(initial)
+    try:
+        compiled = re.compile(pattern)
+    except re.error:
+        return False, buf, None
+    match = compiled.search(buf)
+    if match:
+        return True, buf, match
+    try:
+        timeout_s = max(0.0, float(timeout_ms or 0) / 1000.0)
+    except (TypeError, ValueError):
+        timeout_s = 0.0
+    if timeout_s <= 0:
+        buf += read_available(ser)
+        match = compiled.search(buf)
+        return match is not None, buf, match
+    elapsed = 0.0
+    while True:
+        buf += read_available(ser)
+        match = compiled.search(buf)
+        if match:
+            return True, buf, match
+        if elapsed >= timeout_s:
+            return False, buf, None
+        step = WAIT_FOR_POLL_S if timeout_s - elapsed > WAIT_FOR_POLL_S else (
+            timeout_s - elapsed
+        )
+        if step <= 0:
+            return False, buf, None
+        sleep(step)
+        elapsed += step
+
+
+def _run_pulse_item(ser, item, port, log, sleep):
+    """DTR/RTS pulse, then optional expect. (ok, received, error).
+
+    DTR is not driven when DTR is the handshake line (dsrdtr). The skip
+    message matches the previous reset helper.
+    """
+    line = item.get("pulse") or "DTR"
     if str(line).upper() == "DTR" and getattr(ser, "dsrdtr", False):
-        if callable(log):
-            log(f"{port} - DTR reset skipped; DTR is the handshake line")
+        _log_line(log, f"{port} - DTR reset skipped; DTR is the handshake line")
         return False, "", "DTR is the handshake line"
-    pulse_ms = max(0, _as_int(reset.get("pulse_ms"), 0) or 0)
-    set_control_line(ser, line, reset.get("reset_state"))
+    pulse_ms = max(0, _as_int(item.get("pulse_ms"), 0) or 0)
+    set_control_line(ser, line, item.get("reset_state"))
     if pulse_ms:
         sleep(pulse_ms / 1000.0)
-    set_control_line(ser, line, reset.get("run_state"))
-    if callable(log):
-        log(f"{port} - {line} reset pulse {pulse_ms} ms")
-    wait_for = reset.get("wait_for") or ""
-    wait_for_regex = reset.get("wait_for_regex") or ""
-    if not wait_for and not wait_for_regex:
+    set_control_line(ser, line, item.get("run_state"))
+    _log_line(log, f"{port} - {line} reset pulse {pulse_ms} ms")
+    expect = item.get("expect") or ""
+    if not expect:
         return True, "", None
-    timeout_ms = max(0, _as_int(reset.get("timeout_ms"), 0) or 0)
+    timeout_ms = max(0, _as_int(item.get("timeout_ms"), 0) or 0)
     found, received = wait_for_prompt(
-        ser,
-        timeout_ms,
-        sleep=sleep,
-        wait_for=wait_for,
-        wait_for_regex=wait_for_regex,
+        ser, timeout_ms, sleep=sleep, wait_for=expect
     )
     if found:
-        shown = matched_text(received, wait_for) if wait_for else received
-        if callable(log):
-            log(f"{port} - Received: {shown}")
+        _log_line(log, f"{port} - Received: {matched_text(received, expect)}")
         return True, received, None
-    target = wait_for or wait_for_regex
-    error = f"{line} reset timeout waiting for {target!r}"
-    if callable(log):
-        log(f"{port} - {error[0].upper() + error[1:]}")
+    error = f"{line} reset timeout waiting for {expect!r}"
+    _log_line(log, f"{port} - {error[0].upper() + error[1:]}")
     return False, received, error
+
+
+def _run_send_item(ser, item, port, log, sleep, buf):
+    """send (skipped when empty), then pause_ms, then one read, then expect."""
+    if "send" in item:
+        message = "" if item.get("send") is None else str(item.get("send"))
+        if message:
+            ser.write(message.encode())
+            _log_line(log, f"{port} - Sent: {format_sent_message(message)}")
+    if "pause_ms" in item:
+        pause_ms = max(0, _as_int(item.get("pause_ms"), 0) or 0)
+        _log_line(log, f"{port} - Wait {pause_ms} ms")
+        if pause_ms:
+            sleep(pause_ms / 1000.0)
+    buf += read_available(ser)
+    expect = item.get("expect") or ""
+    if not expect:
+        return True, buf, None
+    if not prompt_found(buf, expect, ""):
+        timeout_ms = max(0, _as_int(item.get("timeout_ms"), 0) or 0)
+        found, buf = wait_for_prompt(
+            ser, timeout_ms, sleep=sleep, wait_for=expect, initial=buf
+        )
+        if not found:
+            _log_line(log, f"{port} - Timeout waiting for {expect!r}")
+            return False, buf, f"timeout waiting for {expect!r}"
+    _log_line(log, f"{port} - Received: {matched_text(buf, expect)}")
+    return True, buf, None
+
+
+def _check_pass(ser, pass_spec, buf, port, log, sleep):
+    """pass expect (substring) and/or regex, read after the last item.
+
+    A failed expect is a timeout error. A regex miss is a failed step with
+    error None so the caller logs the reply instead of Error.
+    """
+    spec = pass_spec if isinstance(pass_spec, dict) else {}
+    expect = spec.get("expect") or ""
+    regex = spec.get("regex") or ""
+    timeout_ms = max(0, _as_int(spec.get("timeout_ms"), 0) or 0) if "timeout_ms" in spec else 0
+    if expect:
+        if not prompt_found(buf, expect, ""):
+            found, buf = wait_for_prompt(
+                ser, timeout_ms, sleep=sleep, wait_for=expect, initial=buf
+            )
+            if not found:
+                _log_line(log, f"{port} - Timeout waiting for {expect!r}")
+                return False, buf, f"timeout waiting for {expect!r}", None
+        _log_line(log, f"{port} - Received: {matched_text(buf, expect)}")
+    match = None
+    if regex:
+        # timeout 0 uses the read taken after the last item. A second read
+        # would duplicate a non-consuming test double and change the logged reply.
+        if timeout_ms <= 0:
+            try:
+                match = re.search(regex, buf)
+            except re.error:
+                return False, buf, None, None
+            if match is None and not buf:
+                buf += read_available(ser)
+                match = re.search(regex, buf)
+            if match is None:
+                return False, buf, None, None
+        else:
+            found, buf, match = _wait_for_regex(
+                ser, regex, timeout_ms, sleep=sleep, initial=buf
+            )
+            if not found:
+                return False, buf, None, None
+    return True, buf, None, match
+
+
+def _run_step_once(ser, step, port, log, sleep):
+    buf = ""
+    for item in step.get("steps") or []:
+        if not isinstance(item, dict):
+            continue
+        if "pulse" in item:
+            ok, received, error = _run_pulse_item(ser, item, port, log, sleep)
+            buf += received or ""
+            if not ok:
+                return False, buf, error, None
+            continue
+        ok, buf, error = _run_send_item(ser, item, port, log, sleep, buf)
+        if not ok:
+            return False, buf, error, None
+    return _check_pass(ser, step.get("pass") or {}, buf, port, log, sleep)
+
+
+def run_sequence_step(ser, step, port="?", log=None, sleep=time.sleep):
+    """Run one sequence step, then up to `retries` extra tries of the whole step.
+
+    retries is EXTRA tries, so retries 2 means up to 3 attempts.
+    Returns (ok, received, error, match).
+    """
+    if not isinstance(step, dict):
+        return True, "", None, None
+    extra = step.get("retries", 0)
+    if isinstance(extra, bool):
+        extra = 0
+    try:
+        extra = max(0, int(extra))
+    except (TypeError, ValueError):
+        extra = 0
+    last = (False, "", "step failed", None)
+    for _attempt in range(extra + 1):
+        last = _run_step_once(ser, step, port, log, sleep)
+        if last[0]:
+            return last
+    return last
+
+
+def run_device_sequence(ser, device, port="?", log=None, sleep=time.sleep):
+    """Run power_on, hw_init, identify, power_off. null steps are skipped.
+
+    Returns (regex_match_or_None, received, error_or_None). The match is the
+    identify step's pass.regex. A regex miss has error None. See
+    POWER_OFF_ALWAYS_RUNS for the power_off-after-stop assumption.
+    """
+    sequence = (device or {}).get("sequence") if isinstance(device, dict) else None
+    if not isinstance(sequence, dict):
+        return None, "", "device has no sequence"
+    stopped = False
+    first_error = None
+    received = ""
+    match = None
+    for key in SEQUENCE_KEYS:
+        step = sequence.get(key)
+        if step is None:
+            continue
+        if stopped and not (key == "power_off" and POWER_OFF_ALWAYS_RUNS):
+            continue
+        ok, buf, error, step_match = run_sequence_step(
+            ser, step, port=port, log=log, sleep=sleep
+        )
+        if buf:
+            received = buf
+        if key == "identify" and step_match is not None:
+            match = step_match
+        if not ok:
+            if first_error is None:
+                first_error = error
+            if (step.get("on_fail") or "stop") == "stop":
+                stopped = True
+    if match is not None:
+        return match, received, None
+    return None, received, first_error
 
 
 def _parity_code(value):
@@ -757,19 +883,6 @@ def _as_float(value, default=None):
         return float(value)
     except (TypeError, ValueError):
         return default
-
-
-def _pause_ms_from_command(command):
-    if not isinstance(command, dict):
-        return 0
-    if "pause_ms" in command and command["pause_ms"] is not None:
-        ms = _as_int(command["pause_ms"], 0)
-        return max(0, ms or 0)
-    if "pause" in command and command["pause"] is not None:
-        # Old files stored pause in seconds (time.sleep(pause)).
-        seconds = _as_float(command["pause"], 0.0) or 0.0
-        return max(0, int(round(seconds * 1000)))
-    return 0
 
 
 def _migrate_controllers(device):
@@ -848,94 +961,27 @@ def _migrate_serial_parameters(params):
     }
 
 
-def _migrate_init_steps(raw):
-    if not isinstance(raw, list):
-        return None
-    steps = []
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        step = {}
-        if "send" in item:
-            send = item.get("send")
-            step["send"] = "" if send is None else str(send)
-        if "pause_ms" in item or "pause" in item:
-            step["pause_ms"] = _pause_ms_from_command(item)
-        if step:
-            steps.append(step)
-    return steps or None
-
-
-def _migrate_command(command):
-    command = command if isinstance(command, dict) else {}
-    message = command.get("message", "")
-    if message is None:
-        message = ""
-    migrated = {"message": message, "pause_ms": _pause_ms_from_command(command)}
-    expect = command.get("expect")
-    if expect is not None and str(expect):
-        migrated["expect"] = str(expect)
-    if "timeout_ms" in command and command["timeout_ms"] is not None:
-        migrated["timeout_ms"] = max(0, _as_int(command["timeout_ms"], 0) or 0)
-    steps = _migrate_init_steps(command.get("steps"))
-    if steps is not None:
-        migrated["steps"] = steps
-    return migrated
-
-
-def _migrate_reset(reset):
-    """Normalize commands.reset. Invalid / empty → None (device has no reset)."""
-    if not isinstance(reset, dict) or not reset:
-        return None
-    line = str(reset.get("line") or "").strip().upper()
-    if line not in RESET_LINES:
-        return None
-    run_state = _normalize_ttl(reset.get("run_state"))
-    reset_state = _normalize_ttl(reset.get("reset_state"))
-    if run_state is None or reset_state is None:
-        return None
-    wait_for = reset.get("wait_for")
-    if wait_for is None:
-        wait_for = ""
-    else:
-        wait_for = str(wait_for)
-    migrated = {
-        "line": line,
-        "run_state": run_state,
-        "reset_state": reset_state,
-        "pulse_ms": max(0, _as_int(reset.get("pulse_ms"), 0) or 0),
-        "wait_for": wait_for,
-        "timeout_ms": max(0, _as_int(reset.get("timeout_ms"), 0) or 0),
-    }
-    regex = reset.get("wait_for_regex")
-    if regex is not None and str(regex):
-        pattern = str(regex)
-        try:
-            re.compile(pattern)
-        except re.error:
-            pattern = None
-        if pattern:
-            migrated["wait_for_regex"] = pattern
-    return migrated
-
-
 def migrate_device(device):
-    """Normalize one device dict. Returns (device, error) — error means skip it."""
+    """Normalize one device dict. Returns (device, error) — error means skip it.
+
+    sequence is required when the entry still has commands or response.
+    A partial dict with neither gets all four sequence keys as null.
+    """
     if not isinstance(device, dict):
         return None, "device entry is not an object"
-    commands = device.get("commands") if isinstance(device.get("commands"), dict) else {}
-    response = device.get("response") if isinstance(device.get("response"), dict) else {}
     device_type = device.get("type", "")
     if device_type is None:
         device_type = ""
     else:
         device_type = str(device_type)
-    regex = response.get("regex") or ""
-    if regex:
-        try:
-            re.compile(regex)
-        except re.error as exc:
-            return None, f"invalid response.regex: {exc}"
+    if "sequence" not in device:
+        if "commands" in device or "response" in device:
+            return None, "old format (commands/response); sequence is required"
+        sequence = _blank_sequence()
+    else:
+        sequence, error = _normalize_sequence(device.get("sequence"))
+        if error:
+            return None, error
     migrated = {
         "manufacturer": device.get("manufacturer") or "",
         "model": device.get("model") or "",
@@ -944,31 +990,30 @@ def migrate_device(device):
         "long_description": device.get("long_description") or "",
         "controllers": _migrate_controllers(device),
         "serial_parameters": _migrate_serial_parameters(device.get("serial_parameters")),
-        "commands": {
-            "initialize": _migrate_command(commands.get("initialize")),
-            "identify": _migrate_command(commands.get("identify")),
-        },
-        "response": {
-            "regex": regex,
-            "device_column": response.get("device_column") or "",
-            "append_response": _as_bool(response.get("append_response"), False),
-        },
+        "sequence": sequence,
     }
-    reset = _migrate_reset(commands.get("reset"))
-    if reset is not None:
-        migrated["commands"]["reset"] = reset
     return migrated, None
 
 
 def migrate_payload(data):
-    """Return (payload, error). payload always has a devices list."""
+    """Return (payload, error). payload always has a devices list.
+
+    One bad row is skipped when other rows load. A file whose rows all fail
+    (old commands/response format, or every sequence is invalid) returns the
+    first error so Device Status can show it.
+    """
     if not isinstance(data, dict) or not isinstance(data.get("devices"), list):
         return {"devices": []}, "devices.json has no device list"
     devices = []
+    errors = []
     for item in data["devices"]:
         migrated, error = migrate_device(item)
-        if migrated is not None:
-            devices.append(migrated)
+        if error or migrated is None:
+            errors.append(error or "invalid device")
+            continue
+        devices.append(migrated)
+    if not devices and errors:
+        return {"devices": []}, errors[0]
     return {"devices": devices}, None
 
 
@@ -987,7 +1032,8 @@ def load_device_file(path):
         return empty, f"{name} could not be read — no known devices."
     payload, error = migrate_payload(data)
     if error:
-        return payload, f"{name} is invalid — no known devices."
+        detail = error if "no known devices" in error else f"{error} — no known devices"
+        return payload, f"{name} is invalid — {detail}."
     return payload, None
 
 
@@ -1214,13 +1260,10 @@ def uart_ic_label(ic):
 
 
 def response_append_enabled(device):
-    """True when response.append_response is set. Missing / invalid → False."""
+    """True when identify.append_response is set. Missing / invalid → False."""
     if not isinstance(device, dict):
         return False
-    response = device.get("response")
-    if not isinstance(response, dict):
-        return False
-    return _as_bool(response.get("append_response"), False)
+    return _as_bool(_response_view(device).get("append_response"), False)
 
 
 _SAMPLE_RESPONSE_GROUPS = {
@@ -1233,7 +1276,7 @@ _SAMPLE_RESPONSE_GROUPS = {
 
 def sample_response_groups(device):
     """Named regex groups filled with sample values for Device Status sizing."""
-    pattern = ((device or {}).get("response") or {}).get("regex") or ""
+    pattern = (_response_view(device) or {}).get("regex") or ""
     if not pattern:
         return None
     try:

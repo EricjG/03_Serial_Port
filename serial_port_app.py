@@ -26,7 +26,6 @@ from device_data import (
     baud_rates_for_device,
     baud_rates_for_picker,
     catalog_identified_labels,
-    command_steps,
     connected_device_label,
     default_baud,
     device_identity_fields,
@@ -34,8 +33,6 @@ from device_data import (
     devices_info_list,
     format_device_column,
     identified_connected_label,
-    initialize_expect,
-    initialize_steps,
     load_device_file,
     load_devices_info_file,
     load_serial_ports_file,
@@ -43,8 +40,7 @@ from device_data import (
     match_uart_ic,
     migrate_device,
     parse_usb_id,
-    run_initialize_sequence,
-    run_reset_sequence,
+    run_device_sequence,
     scan_controller_ids,
     uart_ic_label,
     uart_ic_list,
@@ -139,8 +135,8 @@ def open_serial_idle_dtr(port, **kwargs):
     DTR_CONTROL_HANDSHAKE. The public dtr setter does not check dsrdtr, so
     assigning ser.dtr after open forces the pin (TIOCM on POSIX,
     EscapeCommFunction CLRDTR on Windows) and fights that handshake.
-    Those opens do not assign ser.dtr at all. A later DTR reset pulse is
-    skipped the same way (see run_reset_sequence).
+    Those opens do not assign ser.dtr at all. A later DTR pulse in
+    sequence is skipped the same way (see run_device_sequence).
     """
     kwargs = dict(kwargs)
     kwargs.pop("port", None)
@@ -2316,37 +2312,21 @@ class SerialPortApp:
     def _probe_match(self, ser, device):
         """Return (regex match or None, reply text, error or None).
 
-        Optional per-device reset (pulse + wait_for / wait_for_regex) and
-        initialize steps/expect run before the existing identify write.
+        Runs sequence power_on, hw_init, identify, power_off (null skips).
         Timeouts are an identify failure for this baud, not a Tk-blocking
-        wait: this method is only called from worker threads.
+        wait: this method is only called from worker threads. A bad or
+        old-format device is not a match and does not raise.
         """
         migrated, error = migrate_device(device)
         if error or migrated is None:
             return None, "", None
-        pattern = (migrated.get("response") or {}).get("regex") or ""
-        if not pattern:
-            return None, "", None
         port = getattr(ser, "port", None) or "?"
-        ok, received, fail = run_reset_sequence(
-            ser, migrated, port=port, log=self._step_log, sleep=time.sleep
-        )
-        if not ok:
-            return None, received, fail
-        if initialize_steps(migrated) or initialize_expect(migrated)[0]:
-            ok, received, fail = run_initialize_sequence(
+        try:
+            return run_device_sequence(
                 ser, migrated, port=port, log=self._step_log, sleep=time.sleep
             )
-            if not ok:
-                return None, received, fail
-            steps = command_steps(migrated, keys=("identify",))
-        else:
-            steps = command_steps(migrated)
-        for message, pause_s in steps:
-            ser.write(str(message).encode())
-            time.sleep(pause_s)
-        response = ser.read(ser.in_waiting or 100).decode(errors="ignore")
-        return re.search(pattern, response), response, None
+        except (AttributeError, TypeError, ValueError, re.error):
+            return None, "", "invalid device sequence"
 
     def _probe_open_port(self, ser, device):
         match, _reply, error = self._probe_match(ser, device)

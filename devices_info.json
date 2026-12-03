@@ -12,7 +12,8 @@
         "stop_bits": [1],
         "parity": ["None"],
         "flow_control": ["None"]
-      }
+      },
+      "hardware": null
     },
     {
       "manufacturer": "MUX Wiring",
@@ -30,12 +31,17 @@
         "flow_control": ["None"]
       },
       "hardware": {
-        "voltages": ["3.3V", "5.0V"],
+        "total_pins": 8,
         "interfaces": ["SIP-Male"],
         "pins": [
-          {"signal": "TX", "pin": 1},
-          {"signal": "RX", "pin": 2},
-          {"signal": "GND", "pin": 3}
+          {"signal": "TX", "pin": 1, "voltage": "3.3", "current": "20m"},
+          {"signal": "RX", "pin": 2, "voltage": "3.3", "current": "20m"},
+          {"signal": "GND", "pin": 3, "voltage": "0.0", "current": "100m"},
+          {"signal": "PWR", "pin": 4, "voltage": "5.0", "current": "100m"},
+          {"signal": "nRST", "pin": 5, "voltage": "3.3", "current": "1m"},
+          {"signal": "NA", "pin": 6, "voltage": "NA", "current": "NA"},
+          {"signal": "NA", "pin": 7, "voltage": "NA", "current": "NA"},
+          {"signal": "CH08", "pin": 8, "voltage": "12.6", "current": "50m"}
         ]
       }
     },
@@ -51,7 +57,8 @@
         "stop_bits": [1],
         "parity": ["None"],
         "flow_control": ["None"]
-      }
+      },
+      "hardware": null
     },
     {
       "manufacturer": "ESO",
@@ -65,7 +72,8 @@
         "stop_bits": [1],
         "parity": ["None"],
         "flow_control": ["None"]
-      }
+      },
+      "hardware": null
     }
   ]
 }
