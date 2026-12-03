@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from app_icon import (
+from serial_selector.app_icon import (
     ICON_PNG_SIZES,
     app_dir,
     app_icon_ico_path,
@@ -23,7 +23,7 @@ from app_icon import (
     apply_window_icon,
     set_windows_app_user_model_id,
 )
-from device_data import (
+from serial_selector.device_data import (
     baud_rates_for_device,
     baud_rates_for_picker,
     catalog_identified_labels,
@@ -46,7 +46,7 @@ from device_data import (
     uart_ic_label,
     uart_ic_list,
 )
-from picker_logic import (
+from serial_selector.picker_logic import (
     DEFAULT_PARITY,
     flow_menu_values,
     format_flow_words,
@@ -112,11 +112,8 @@ from picker_logic import (
     unique_device_labels,
     visible_tree_rows,
 )
-from tooltips import POPUP_FIELD_TOOLTIPS, bind_tooltip
+from serial_selector.tooltips import POPUP_FIELD_TOOLTIPS, bind_tooltip
 
-DEVICES_JSON = "devices.json"
-SERIAL_PORTS_JSON = "serial_ports.json"
-DEVICES_INFO_JSON = "devices_info.json"
 SELECTOR_SETTINGS_JSON = "selector_settings.json"
 
 APP_VERSION = "3.0"
@@ -195,6 +192,10 @@ UI_TREE_COL_WIDTHS = {
     "ID/Baud": 110,
 }
 APP_DIR = app_dir()
+DATA_DIR = Path(APP_DIR) / "data"
+DEVICES_JSON = str(DATA_DIR / "devices.json")
+SERIAL_PORTS_JSON = str(DATA_DIR / "serial_ports.json")
+DEVICES_INFO_JSON = str(DATA_DIR / "devices_info.json")
 LONGEST_PORT_SAMPLE = "/tmp/serialdemo/ttyUSB0"
 BAUD_COMBO_SAMPLE = "1,000,000"
 BAUD_COMBO_CHARS = 9
