@@ -108,6 +108,7 @@ from picker_logic import (
     unique_device_labels,
     visible_tree_rows,
 )
+from tooltips import POPUP_FIELD_TOOLTIPS, bind_tooltip
 
 DEVICES_JSON = "devices.json"
 SERIAL_PORTS_JSON = "serial_ports.json"
@@ -580,6 +581,7 @@ class SerialPortApp:
         self.show_in_use_var = tk.BooleanVar(value=False)
         self.auto_port_scan_var = tk.BooleanVar(value=True)
         self.device_scan_var = tk.BooleanVar(value=False)
+        self._tooltip_widgets = {}
 
         self._build_ui()
         self.root.update_idletasks()
@@ -859,6 +861,47 @@ class SerialPortApp:
         self._refresh_identified_device_message()
         if self._devices_load_error:
             self._set_message_lines(device_text=self._devices_load_error)
+        self._bind_main_tooltips()
+
+    # Attribute on SerialPortApp for each TOOLTIPS key on the main window.
+    _MAIN_TOOLTIP_WIDGETS = (
+        ("in_use_checkbox", "_in_use_checkbox"),
+        ("in_use_button", "_in_use_header_btn"),
+        ("scan_ports_checkbox", "_scan_ports_checkbox"),
+        ("scan_ports_button", "_scan_ports_button"),
+        ("scan_devices_checkbox", "_scan_devices_checkbox"),
+        ("scan_devices_button", "_scan_devices_button"),
+        ("port_list", "tree"),
+        ("port_dropdown", "settings_port_combo"),
+        ("baud_dropdown", "settings_baud_combo"),
+        ("settings_field", "settings_summary"),
+        ("open_button", "open_port_button"),
+        ("device_dropdown", "settings_device_combo"),
+        ("identify_button", "identify_button"),
+        ("port_status", "port_status_entry"),
+        ("device_status", "device_status_entry"),
+        ("select_button", "select_button"),
+        ("exit_button", "exit_button"),
+    )
+    # Same sentence as the value field, so the "Port:" / "Device:" caption also tips.
+    _CAPTION_TOOLTIP_WIDGETS = (
+        ("port_status", "_port_status_caption"),
+        ("device_status", "_device_status_caption"),
+    )
+
+    def _bind_tip(self, key, widget, primary=True):
+        if widget is None:
+            return None
+        tip = bind_tooltip(widget, key)
+        if primary:
+            self._tooltip_widgets[key] = widget
+        return tip
+
+    def _bind_main_tooltips(self):
+        for key, attr in self._MAIN_TOOLTIP_WIDGETS:
+            self._bind_tip(key, getattr(self, attr))
+        for key, attr in self._CAPTION_TOOLTIP_WIDGETS:
+            self._bind_tip(key, getattr(self, attr, None), primary=False)
 
     def _build_status_tree(self, parent):
         """Automated box: title + check-buttons, then column titles and the port list."""
@@ -1200,7 +1243,7 @@ class SerialPortApp:
 
         _place_checkbox()
         self.root.after(1, _place_checkbox)
-        return btn
+        return btn, cb
 
     def _build_status_header(self, parent):
         """Automated title left; checkbox-on-button controls right-aligned, 16px apart."""
@@ -1216,7 +1259,7 @@ class SerialPortApp:
         trio = tk.Frame(parent, bg=UI_HEADER)
         # Align with Open/Identify: white-box outline + inner pad.
         trio.pack(side=tk.RIGHT, padx=(0, 1 + UI_PAD))
-        self._in_use_header_btn = self._build_check_button(
+        self._in_use_header_btn, self._in_use_checkbox = self._build_check_button(
             trio,
             in_use_button_text(0),
             self.show_in_use_var,
@@ -1227,7 +1270,7 @@ class SerialPortApp:
             size_label=in_use_button_size_text(),
         )
         self._in_use_header_wrap = self._in_use_header_btn.master
-        self._build_check_button(
+        self._scan_ports_button, self._scan_ports_checkbox = self._build_check_button(
             trio,
             "Scan Ports",
             self.auto_port_scan_var,
@@ -1236,7 +1279,7 @@ class SerialPortApp:
             bg=UI_HEADER,
             padx=(0, UI_GROUP_GAP),
         )
-        self._build_check_button(
+        self._scan_devices_button, self._scan_devices_checkbox = self._build_check_button(
             trio,
             "Scan Devices",
             self.device_scan_var,
@@ -2573,14 +2616,16 @@ class SerialPortApp:
         blue = self._blue_box(inner)
         blue.pack(fill=tk.BOTH, expand=True)
 
-        tk.Label(
+        popup_title = tk.Label(
             blue,
             text="Port Settings",
             bg=UI_HEADER,
             fg="#000000",
             font=self._font_title,
             anchor="w",
-        ).pack(anchor="w", pady=(0, UI_GAP))
+        )
+        popup_title.pack(anchor="w", pady=(0, UI_GAP))
+        self._bind_tip("popup_title", popup_title)
 
         white = self._white_box(blue)
         white.pack(fill=tk.X)
@@ -2593,11 +2638,11 @@ class SerialPortApp:
         def labeled_combo(parent, label, var, values):
             cell = tk.Frame(parent, bg="#FFFFFF")
             self._field_label(cell, label, "#FFFFFF").pack(anchor="w")
-            wrap, _combo = self._outlined_combo(
+            wrap, combo = self._outlined_combo(
                 cell, var, values, combo_width(values), editable=False
             )
             wrap.pack(anchor="w")
-            return cell
+            return cell, combo
 
         choices = self._settings_choices_for_current_port()
         vars_by_key = {
@@ -2613,11 +2658,12 @@ class SerialPortApp:
             shown = choices[key]
             if key == "flow_control":
                 shown = flow_menu_values(shown)
-            cell = labeled_combo(white, label, vars_by_key[key], shown)
+            cell, combo = labeled_combo(white, label, vars_by_key[key], shown)
             cell.grid(
                 row=row, column=col, sticky="nw", padx=padx, pady=(0, UI_GAP)
             )
             field_cells.append((label, cell))
+            self._bind_tip(POPUP_FIELD_TOOLTIPS[key], combo)
         self._settings_dialog_fields = field_cells
 
         preview_width = self._settings_field_chars()
@@ -2626,19 +2672,23 @@ class SerialPortApp:
         select_row.grid(row=2, column=0, columnspan=2, sticky="ew")
         _, select_btn = self._flat_button(select_row, "Select", command=on_select)
         select_btn.master.pack(side=tk.RIGHT)
-        preview_wrap, _preview = self._outlined_entry(
+        preview_wrap, preview = self._outlined_entry(
             select_row, preview_var, preview_width, bg=UI_GREEN
         )
         preview_wrap.pack(side=tk.LEFT)
+        self._bind_tip("popup_select", select_btn)
+        self._bind_tip("popup_new_settings", preview)
 
         bottom = tk.Frame(blue, bg=UI_HEADER)
         bottom.pack(fill=tk.X, pady=(UI_GAP, 0))
         _, exit_btn = self._flat_button(bottom, "Exit", command=close_dialog)
         exit_btn.master.pack(side=tk.RIGHT)
-        applied_wrap, _applied = self._outlined_entry(
+        applied_wrap, applied = self._outlined_entry(
             bottom, applied_var, preview_width, bg=UI_CURRENT_SETTINGS
         )
         applied_wrap.pack(side=tk.LEFT)
+        self._bind_tip("popup_exit", exit_btn)
+        self._bind_tip("popup_current_settings", applied)
 
         _bind_popup_keys(win, on_select, close_dialog)
 

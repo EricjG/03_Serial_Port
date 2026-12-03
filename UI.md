@@ -22,6 +22,12 @@ Version: 3.22 — Flow adds DTR/DSR and Full (Dec 1, 2026).
 - Every entry, combobox, read-only field, and button is 24px high
 - Action buttons (Open, Identify, Select, Exit, dialog Select/Exit) are 96px wide, centered text, flat
 
+## Tooltips
+- Hover text for the main window and the Port Settings popup is the `TOOLTIPS` dictionary in `tooltips.py`. Widget code does not contain the tip sentences.
+- A tip opens after about 500 ms, just below and to the right of the pointer, on a pale-yellow `#FFFFE1` window. It closes when the pointer leaves, a mouse button is pressed, or the control is destroyed.
+- Disabled controls do not show a tip. The Open/Close/In Use button still does: its tip explains the grayed In Use state.
+- In Use, Scan Ports, and Scan Devices are a checkbox on a button. The checkbox and the button each have their own sentence.
+
 ## Title strip
 - Light-blue bar, black outline; 8px gap from the orange border
 - Single ~28px line: **Port & Device Identification**
