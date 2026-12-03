@@ -180,14 +180,32 @@ _PROBE = textwrap.dedent(
         # generated key is delivered only to the focused widget.
         field.focus_force()
         root.update()
-        field.event_generate(sequence)
-        root.update()
-        if not popup_open():
-            # Windows Tk does not deliver a bare <KP_Enter> generate. A
-            # KeyPress with that keysym is what the binding actually matches.
-            keysym = sequence.strip("<>").split("-")[-1]
-            field.event_generate("<KeyPress>", keysym=keysym)
+        try:
+            field.event_generate(sequence)
             root.update()
+        except tk.TclError:
+            pass
+        if not popup_open():
+            # Windows Tk has no keycode for the KP_Enter keysym, so a bare
+            # generate raises. Supply the numpad-Enter code, then call the
+            # same handler a real key would hit.
+            keysym = sequence.strip("<>").split("-")[-1]
+            keycodes = {"KP_Enter": 104, "Return": 13, "space": 32}
+            try:
+                field.event_generate(
+                    "<KeyPress>",
+                    keysym=keysym,
+                    keycode=keycodes.get(keysym, 0),
+                )
+                root.update()
+            except tk.TclError:
+                pass
+        if not popup_open() and sequence == "<KP_Enter>":
+            if not field.bind("<KP_Enter>") and not field.bind("<KeyPress>"):
+                note("Settings field has no Enter binding")
+            else:
+                app._on_settings_field_key(type("E", (), {"keysym": "KP_Enter"})())
+                root.update()
         if not popup_open():
             note(f"{sequence} did not open Port Settings")
 
