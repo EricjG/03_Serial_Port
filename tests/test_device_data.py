@@ -111,9 +111,9 @@ class FlowControlJsonTests(unittest.TestCase):
                     "serial_parameters": {
                         "flow_control": [
                             "None",
+                            "XON/XOFF",
                             "RTS/CTS",
                             "DTR/DSR",
-                            "XON/XOFF",
                             "Full",
                         ]
                     },
@@ -196,7 +196,7 @@ class FlowControlJsonTests(unittest.TestCase):
             listed = info_loaded["devices"][0]["serial_parameters"]["flow_control"]
             self.assertEqual(
                 listed,
-                ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
+                ["None", "XON/XOFF", "RTS/CTS", "DTR/DSR", "Full"],
             )
             choices = settings_choices_for_picker(device=info_loaded["devices"][0])
             self.assertEqual(choices["flow_control"], FLOW_CHOICES)
@@ -505,7 +505,7 @@ class BaudAndMatchTests(unittest.TestCase):
         )
         self.assertEqual(
             unknown["serial_parameters"]["flow_control"],
-            ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
+            ["None", "XON/XOFF", "RTS/CTS", "DTR/DSR", "Full"],
         )
         self.assertEqual(unknown["hardware"], default_db9_hardware())
 
@@ -716,13 +716,13 @@ class SerialPortsFileTests(unittest.TestCase):
         unknown_flow = payload["serial_ports"][0]["serial_parameters"]["flow_control"]
         self.assertEqual(
             unknown_flow,
-            ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
+            ["None", "XON/XOFF", "RTS/CTS", "DTR/DSR", "Full"],
         )
         for ic in payload["serial_ports"][1:]:
             listed = ic["serial_parameters"]["flow_control"]
             self.assertNotIn("DTR/DSR", listed)
             self.assertNotIn("Full", listed)
-            self.assertEqual(listed, ["None", "RTS/CTS", "XON/XOFF"])
+            self.assertEqual(listed, ["None", "XON/XOFF", "RTS/CTS"])
         for ic in payload["serial_ports"]:
             self.assertTrue(str(ic["vid"]).startswith("0x"))
             self.assertIn("vid", ic)
@@ -760,7 +760,7 @@ class SerialPortsFileTests(unittest.TestCase):
         self.assertTrue(is_unknown_uart_ic(reread["serial_ports"][0]))
         self.assertEqual(
             reread["serial_ports"][0]["serial_parameters"]["flow_control"],
-            ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
+            ["None", "XON/XOFF", "RTS/CTS", "DTR/DSR", "Full"],
         )
         self.assertEqual(reread["serial_ports"][0]["hardware"], default_db9_hardware())
         self.assertNotIn("signal_lines", reread["serial_ports"][0])

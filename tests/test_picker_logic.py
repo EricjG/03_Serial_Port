@@ -271,15 +271,67 @@ class NaturalPortSortTests(unittest.TestCase):
     def test_display_names_insert_space_before_digits(self):
         self.assertEqual(format_port_display("COM4"), "COM 4")
         self.assertEqual(format_port_display("COM10"), "COM 10")
-        self.assertEqual(format_port_display("/dev/ttyUSB0"), "/dev/ttyUSB 0")
         self.assertEqual(format_port_display("COM 4"), "COM 4")
         self.assertEqual(format_port_display("no-digits"), "no-digits")
         self.assertEqual(format_port_display(""), "")
+        self.assertEqual(format_port_display(None), "")
         self.assertEqual(canonical_port_name("COM 4"), "COM4")
         self.assertEqual(canonical_port_name("COM4"), "COM4")
-        self.assertEqual(canonical_port_name("/dev/ttyUSB 0"), "/dev/ttyUSB0")
-        self.assertEqual(canonical_port_name("no-digits"), "no-digits")
+        self.assertEqual(canonical_port_name("COM10"), "COM10")
         self.assertEqual(canonical_port_name(format_port_display("COM10")), "COM10")
+        self.assertEqual(canonical_port_name("no-digits"), "no-digits")
+        self.assertEqual(canonical_port_name(""), "")
+        self.assertEqual(canonical_port_name(None), "")
+        # Non-COM Windows names only lose the display space. No /dev/ prefix.
+        self.assertEqual(format_port_display("CNCA0"), "CNCA 0")
+        self.assertEqual(canonical_port_name("CNCA 0"), "CNCA0")
+        self.assertEqual(canonical_port_name(format_port_display("CNCA0")), "CNCA0")
+
+    def test_linux_display_drops_dev_prefix_and_round_trips(self):
+        self.assertEqual(format_port_display("/dev/ttyUSB0"), "ttyUSB 0")
+        self.assertEqual(format_port_display("/dev/ttyACM1"), "ttyACM 1")
+        self.assertEqual(format_port_display("/dev/ttyUSB10"), "ttyUSB 10")
+        self.assertEqual(format_port_display("/dev/ttyS0"), "ttyS 0")
+        self.assertEqual(canonical_port_name("ttyUSB 0"), "/dev/ttyUSB0")
+        self.assertEqual(canonical_port_name("ttyACM 1"), "/dev/ttyACM1")
+        self.assertEqual(canonical_port_name("ttyUSB 10"), "/dev/ttyUSB10")
+        # Already a real path, including the old spaced form, stays under /dev/.
+        self.assertEqual(canonical_port_name("/dev/ttyUSB0"), "/dev/ttyUSB0")
+        self.assertEqual(canonical_port_name("/dev/ttyUSB 0"), "/dev/ttyUSB0")
+        self.assertEqual(canonical_port_name("/dev/ttyACM 1"), "/dev/ttyACM1")
+        for real in (
+            "/dev/ttyUSB0",
+            "/dev/ttyACM1",
+            "/dev/ttyUSB10",
+            "/dev/ttyS0",
+            "/dev/rfcomm0",
+        ):
+            self.assertEqual(canonical_port_name(format_port_display(real)), real)
+        # No trailing number: drop /dev/ only, and map that display name back.
+        self.assertEqual(format_port_display("/dev/tty"), "tty")
+        self.assertEqual(format_port_display("/dev/ttyUSB"), "ttyUSB")
+        self.assertEqual(format_port_display("/dev/ttyACM"), "ttyACM")
+        self.assertEqual(canonical_port_name("tty"), "/dev/tty")
+        self.assertEqual(canonical_port_name("ttyUSB"), "/dev/ttyUSB")
+        self.assertEqual(canonical_port_name("ttyACM"), "/dev/ttyACM")
+        self.assertEqual(
+            canonical_port_name(format_port_display("/dev/tty")), "/dev/tty"
+        )
+        self.assertEqual(
+            canonical_port_name(format_port_display("/dev/ttyUSB")), "/dev/ttyUSB"
+        )
+        # A /dev/ subdirectory keeps the rest of the path.
+        self.assertEqual(format_port_display("/dev/pts/3"), "pts/3")
+        self.assertEqual(canonical_port_name("pts/3"), "/dev/pts/3")
+        self.assertEqual(
+            canonical_port_name(format_port_display("/dev/pts/3")), "/dev/pts/3"
+        )
+        # Paths that are not under /dev/ keep the directory. Space only.
+        sample = "/tmp/serialdemo/ttyUSB0"
+        self.assertEqual(format_port_display(sample), "/tmp/serialdemo/ttyUSB 0")
+        self.assertEqual(
+            canonical_port_name(format_port_display(sample)), sample
+        )
 
 
 class BottomPortStatusTextTests(unittest.TestCase):
@@ -733,11 +785,24 @@ class SlideOptionListTests(unittest.TestCase):
         self.assertEqual(PARITY_CHOICES, ("None", "Odd", "Even", "Mark", "Space"))
         self.assertEqual(
             FLOW_CHOICES,
-            ("None", "RTS/CTS", "DTR/DSR", "xOff/xOn", "Full"),
+            ("None", "xOff/xOn", "RTS/CTS", "DTR/DSR", "Full"),
         )
         self.assertEqual(
             flow_menu_values(),
-            ("None", "RTS/CTS", "DTR/DSR", "xON/xOFF", "Full"),
+            ("None", "xON/xOFF", "RTS/CTS", "DTR/DSR", "Full"),
+        )
+        # JSON still stores XON/XOFF. The menu shows xON/xOFF. The token stays xOff/xOn.
+        chip_flow = settings_choices_for_picker(
+            device={
+                "serial_parameters": {
+                    "flow_control": ["None", "XON/XOFF", "RTS/CTS"],
+                }
+            }
+        )["flow_control"]
+        self.assertEqual(chip_flow, ("None", "xOff/xOn", "RTS/CTS"))
+        self.assertEqual(
+            flow_menu_values(chip_flow),
+            ("None", "xON/xOFF", "RTS/CTS"),
         )
         self.assertEqual(FLOW_DTR_DSR, "DTR/DSR")
         self.assertEqual(FLOW_FULL, "Full")
@@ -779,7 +844,7 @@ class SlideOptionListTests(unittest.TestCase):
                 "data_bits": [8, 7, 6, 5],
                 "stop_bits": [1, 2],
                 "parity": ["None", "Odd", "Even", "Mark", "Space"],
-                "flow_control": ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
+                "flow_control": ["None", "XON/XOFF", "RTS/CTS", "DTR/DSR", "Full"],
             },
         }
         self.assertEqual(
@@ -1530,7 +1595,7 @@ class Dec2SelectorRuleTests(unittest.TestCase):
                 "/dev/ttyUSB0",
                 "460,800",
             ),
-            "Automated  Identifying Device MUX Wiring MB607 on /dev/ttyUSB 0 at 460,800",
+            "Automated  Identifying Device MUX Wiring MB607 on ttyUSB 0 at 460,800",
         )
 
     def test_choose_displayed_baud_keeps_then_item_then_device_then_closest(self):
