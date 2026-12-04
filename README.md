@@ -42,7 +42,7 @@ archive/
 - `docs/PRD/` — product requirements.
 - `docs/GUI/` — screen notes ([UI.md](docs/GUI/UI.md)).
 - `docs/datasheets/` — USB-serial vendor-id datasheet.
-- `docs/progress/` — link to the progress doc.
+- `docs/progress/` — project status now lives in the PRD (https://docs.google.com/document/d/1wHbxJfr4oEYsZT2ePP7ur1zsJ0dZvZvCFqXSVzO8APk/edit).
 - `archive/` — early ChatGPT copies and stray files that are not part of the app.
 - `.github/` — GitHub Actions (tests on Ubuntu and Windows).
 - `.vscode/` — launch and task configs for `serial_port_app.py`.
