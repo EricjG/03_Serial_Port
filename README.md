@@ -57,6 +57,9 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
+After cloning, from this folder run `python -m venv .venv` and `.venv\Scripts\pip install -r requirements.txt` (the activate step above does the same install).
+Cursor then picks up `.venv` automatically from `.vscode/settings.json`.
+
 `run.bat` already uses `.venv\Scripts\python.exe`, so you only need to do the steps above once.
 
 ## How to run
