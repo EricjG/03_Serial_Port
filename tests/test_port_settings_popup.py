@@ -145,7 +145,7 @@ _PROBE = textwrap.dedent(
         failures.append(f"expected one Flow combobox, found {flows!r}")
     else:
         _flow_widget, flow_values = flows[0]
-        if flow_values != ["None", "RTS/CTS", "DTR/DSR", "xON/xOFF", "Full"]:
+        if flow_values != ["None", "xON/xOFF", "RTS/CTS", "DTR/DSR", "Full"]:
             failures.append(f"Flow choices {flow_values!r}")
         if str(_flow_widget.get()) != "None":
             failures.append(f"Flow current { _flow_widget.get()!r} != 'None'")

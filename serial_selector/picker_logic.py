@@ -18,7 +18,8 @@ FLOW_DTR_DSR = "DTR/DSR"
 FLOW_FULL = "Full"
 # Stored choice order. xON/xOFF stays the existing token xOff/xOn; the
 # combobox and settings words show FLOW_DISPLAY_XON_XOFF instead.
-FLOW_CHOICES = ("None", "RTS/CTS", FLOW_DTR_DSR, FLOW_XOFF_XON, FLOW_FULL)
+# JSON files keep the older spelling XON/XOFF; FLOW_ALIASES maps it here.
+FLOW_CHOICES = ("None", FLOW_XOFF_XON, "RTS/CTS", FLOW_DTR_DSR, FLOW_FULL)
 FLOW_DISPLAY_XON_XOFF = "xON/xOFF"
 FLOW_ALIASES = {
     "XON/XOFF": FLOW_XOFF_XON,
@@ -207,7 +208,7 @@ def format_flow_letter(flow):
 
 
 def format_flow_words(flow):
-    """Settings-field / combobox flow: None, RTS/CTS, DTR/DSR, xON/xOFF, Full."""
+    """Settings-field / combobox flow: None, xON/xOFF, RTS/CTS, DTR/DSR, Full."""
     letter = format_flow_letter(flow)
     if letter == FLOW_LETTER_RTS_CTS:
         return "RTS/CTS"
@@ -641,22 +642,80 @@ def natural_port_sort_key(name):
 
 _PORT_LETTER_DIGIT = re.compile(r"([A-Za-z])(\d)")
 _PORT_LETTER_SPACE_DIGIT = re.compile(r"([A-Za-z]) +(\d)")
+_DEV_PREFIX = "/dev/"
+# Windows COM, after the display space is removed: COM4, COM10. Case preserved.
+_WINDOWS_COM = re.compile(r"^COM\d+$", re.IGNORECASE)
+# Linux serial nodes whose display form drops /dev/. Optional trailing digits.
+# tty / ttyUSB / ttyACM / ttyS, plus rfcomm, pts, and serial (with or without a number).
+_LINUX_DEV_BASENAME = re.compile(r"^(?:tty[A-Za-z]*|rfcomm|pts|serial)\d*$")
+# First directory under /dev/ for nodes that are not a single basename (pts/3).
+_LINUX_DEV_DIR = frozenset({"tty", "pts", "serial", "rfcomm", "bus"})
 
 
-def format_port_display(name):
-    """Show OS names with a space between letters and digits: COM4 → COM 4."""
-    text = "" if name is None else str(name).strip()
-    if not text:
-        return ""
+def _space_before_glued_digits(text):
+    """COM4 → COM 4, ttyUSB0 → ttyUSB 0. A name with no digits is unchanged."""
     return _PORT_LETTER_DIGIT.sub(r"\1 \2", text)
 
 
-def canonical_port_name(name):
-    """Undo format_port_display: 'COM 4' → 'COM4'. Already-canonical names stay."""
+def _collapse_digit_space(text):
+    """COM 4 → COM4, ttyUSB 0 → ttyUSB0. Other text is unchanged."""
+    return _PORT_LETTER_SPACE_DIGIT.sub(r"\1\2", text)
+
+
+def format_port_display(name):
+    """Show OS names with a space before the trailing number.
+
+    Windows stays COM4 → COM 4. Linux drops the /dev/ prefix and keeps that
+    space: /dev/ttyUSB0 → ttyUSB 0, /dev/ttyACM1 → ttyACM 1. A /dev/ name
+    with no trailing number drops the prefix only (/dev/tty → tty).
+    Paths outside /dev/ keep their directory and only gain the space.
+    """
     text = "" if name is None else str(name).strip()
     if not text:
         return ""
-    return _PORT_LETTER_SPACE_DIGIT.sub(r"\1\2", text)
+    if text.startswith(_DEV_PREFIX):
+        text = text[len(_DEV_PREFIX):]
+    return _space_before_glued_digits(text)
+
+
+def _linux_dev_path(display, collapsed):
+    """Map a Linux display name back to /dev/..., or None when it is not one.
+
+    'ttyUSB 0' → /dev/ttyUSB0, 'tty' → /dev/tty, 'pts/3' → /dev/pts/3.
+    Windows COM names and ordinary words are not Linux device nodes.
+    """
+    if display.startswith("/") or display.startswith("\\"):
+        return None
+    if "/" in collapsed or "\\" in collapsed:
+        head = collapsed.replace("\\", "/").split("/", 1)[0]
+        if head in _LINUX_DEV_DIR:
+            return _DEV_PREFIX + collapsed
+        return None
+    if _LINUX_DEV_BASENAME.fullmatch(collapsed):
+        return _DEV_PREFIX + collapsed
+    return None
+
+
+def canonical_port_name(name):
+    """Undo format_port_display so open/save/JSON keep the real OS path.
+
+    'COM 4' → COM4. 'ttyUSB 0' → /dev/ttyUSB0. 'ttyACM 1' → /dev/ttyACM1.
+    'tty' (no number) → /dev/tty. An already-real path stays a path
+    (/dev/ttyUSB0, and /dev/ttyUSB 0 collapses to /dev/ttyUSB0).
+    Windows names that are not COM (CNCA0) only lose the display space.
+    """
+    text = "" if name is None else str(name).strip()
+    if not text:
+        return ""
+    collapsed = _collapse_digit_space(text)
+    if text.startswith("/") or text.startswith("\\"):
+        return collapsed
+    if _WINDOWS_COM.fullmatch(collapsed):
+        return collapsed
+    linux = _linux_dev_path(text, collapsed)
+    if linux:
+        return linux
+    return collapsed
 
 
 def open_button_text(port, kind):

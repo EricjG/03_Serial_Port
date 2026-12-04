@@ -70,7 +70,7 @@ def unknown_uart_ic_entry():
             "data_bits": [8, 7, 6, 5],
             "stop_bits": [1, 2],
             "parity": ["None", "Odd", "Even", "Mark", "Space"],
-            "flow_control": ["None", "RTS/CTS", "DTR/DSR", "XON/XOFF", "Full"],
+            "flow_control": ["None", "XON/XOFF", "RTS/CTS", "DTR/DSR", "Full"],
         },
         "hardware": default_db9_hardware(),
     }
