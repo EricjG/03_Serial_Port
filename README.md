@@ -68,6 +68,8 @@ Run `python serial_port_app.py` from that `.venv`, or Run in Cursor using `.vsco
 
 **Scan Ports** is on by default. That pass runs once a second and only compares the OS port list. It rechecks Available / In Use for ports already shown at most every 5 seconds (each check opens and closes the port and can toggle DTR). A port this app has Open is not probed, Identified rows are left alone, and the list updates only when a status changes.
 
+On Linux, a held port is locked with flock and TIOCEXCL so other non-root programs see it as busy (root can still open a locked port), and In Use also follows a failed flock, a live `LCK..` file, or another process that has the device open.
+
 ## Tests
 
 The tests do not need a serial cable or a window. From this folder:
