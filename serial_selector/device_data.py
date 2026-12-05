@@ -472,7 +472,10 @@ def wait_for_text(ser, needle, timeout_ms, sleep=time.sleep, initial=""):
     )
 
 
-SEQUENCE_KEYS = ("power_on", "hw_init", "identify", "power_off")
+# Stored order. ping is optional (missing or null → no ping) and is not part
+# of a normal Identify run. See SEQUENCE_RUN_KEYS.
+SEQUENCE_KEYS = ("power_on", "hw_init", "identify", "ping", "power_off")
+SEQUENCE_RUN_KEYS = ("power_on", "hw_init", "identify", "power_off")
 
 # ASSUMPTION (still open with Eric, 2026-12-02):
 # power_off ALWAYS runs when the device defines it, even after an earlier
@@ -600,10 +603,14 @@ def _normalize_step(step, *, identify=False):
 
 
 def _normalize_sequence(sequence):
-    """All four keys, each null or {steps, pass, retries, on_fail}."""
+    """power_on, hw_init, identify, power_off required; ping optional.
+
+    Each key is null or {steps, pass, retries, on_fail}. Missing ping and
+    null ping both mean there is no ping. Output order is SEQUENCE_KEYS.
+    """
     if not isinstance(sequence, dict):
         return None, "sequence must be an object"
-    missing = [key for key in SEQUENCE_KEYS if key not in sequence]
+    missing = [key for key in SEQUENCE_RUN_KEYS if key not in sequence]
     if missing:
         return None, "sequence missing " + ", ".join(missing)
     out = {}
@@ -811,6 +818,9 @@ def run_sequence_step(ser, step, port="?", log=None, sleep=time.sleep):
 def run_device_sequence(ser, device, port="?", log=None, sleep=time.sleep):
     """Run power_on, hw_init, identify, power_off. null steps are skipped.
 
+    sequence.ping is not run here. A recheck of an already-Identified port
+    runs that block by itself.
+
     Returns (regex_match_or_None, received, error_or_None). The match is the
     identify step's pass.regex. A regex miss has error None. See
     POWER_OFF_ALWAYS_RUNS for the power_off-after-stop assumption.
@@ -822,7 +832,7 @@ def run_device_sequence(ser, device, port="?", log=None, sleep=time.sleep):
     first_error = None
     received = ""
     match = None
-    for key in SEQUENCE_KEYS:
+    for key in SEQUENCE_RUN_KEYS:
         step = sequence.get(key)
         if step is None:
             continue
@@ -965,7 +975,7 @@ def migrate_device(device):
     """Normalize one device dict. Returns (device, error) — error means skip it.
 
     sequence is required when the entry still has commands or response.
-    A partial dict with neither gets all four sequence keys as null.
+    A partial dict with neither gets every sequence key as null, including ping.
     """
     if not isinstance(device, dict):
         return None, "device entry is not an object"
