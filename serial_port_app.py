@@ -49,6 +49,13 @@ from serial_selector.device_data import (
     uart_ic_label,
     uart_ic_list,
 )
+from serial_selector.port_ownership import (
+    enable_tty_exclusive,
+    other_process_holds_device,
+    port_held_by_lock_file,
+    probe_flock_busy,
+    serial_fileno,
+)
 from serial_selector.picker_logic import (
     DEFAULT_PARITY,
     flow_menu_values,
@@ -160,9 +167,19 @@ def open_serial_idle_dtr(port, **kwargs):
     EscapeCommFunction CLRDTR on Windows) and fights that handshake.
     Those opens do not assign ser.dtr at all. A later DTR pulse in
     sequence is skipped the same way (see run_device_sequence).
+
+    On POSIX, a holding open (the default) passes pyserial exclusive=True
+    so open flocks the device, then TIOCEXCL. Close sends TIOCNXCL first.
+    In Use probes pass lock=False so they do not leave either lock behind.
+    Windows is unchanged: exclusive is never passed and no ioctl is used.
     """
     kwargs = dict(kwargs)
     kwargs.pop("port", None)
+    lock = kwargs.pop("lock", None)
+    if lock is None:
+        lock = os.name == "posix"
+    if lock and os.name == "posix":
+        kwargs["exclusive"] = True
     handshake_dtr = bool(kwargs.get("dsrdtr"))
     ser = serial.Serial(None, **kwargs)
     ser.port = port
@@ -171,7 +188,30 @@ def open_serial_idle_dtr(port, **kwargs):
     ser.open()
     if not handshake_dtr:
         ser.dtr = DTR_IDLE
+    if lock and os.name == "posix":
+        try:
+            enable_tty_exclusive(ser)
+        except OSError as exc:
+            try:
+                ser.close()
+            except Exception:
+                pass
+            raise serial.SerialException(
+                f"could not exclusively lock port {port}: {exc}"
+            ) from exc
     return ser
+
+
+def _linux_flock_busy(fd):
+    """True when a non-blocking exclusive flock fails. Lock is not kept."""
+    import fcntl
+
+    return probe_flock_busy(
+        fd,
+        flock=fcntl.flock,
+        lock_ex_nb=fcntl.LOCK_EX | fcntl.LOCK_NB,
+        lock_un=fcntl.LOCK_UN,
+    )
 
 # Page-3 look (cleaned Serial Port Application UI)
 UI_BG = "#FFFFFF"  # window / content white
@@ -4145,13 +4185,54 @@ class SerialPortApp:
             availability[port] = bool(self._port_available_for_scan(port))
         return apply_known_port_availability(port_data, availability, skip)
 
-    def is_port_available(self, port_name):
+    def _port_available_windows(self, port_name):
         try:
             ser = open_serial_idle_dtr(port_name, timeout=PORT_OPEN_TIMEOUT)
             ser.close()
             return True
         except (serial.SerialException, OSError):
             return False
+
+    def _port_available_posix(self, port_name):
+        """Short probe, then Linux-only busy checks. The probe keeps no lock."""
+        try:
+            ser = open_serial_idle_dtr(
+                port_name, timeout=PORT_OPEN_TIMEOUT, lock=False
+            )
+        except (serial.SerialException, OSError):
+            return False
+        flock_busy = False
+        try:
+            if sys.platform.startswith("linux"):
+                fd = serial_fileno(ser)
+                if fd is not None:
+                    try:
+                        flock_busy = _linux_flock_busy(fd)
+                    except OSError:
+                        flock_busy = False
+        finally:
+            ser.close()
+        if flock_busy:
+            return False
+        if not sys.platform.startswith("linux"):
+            return True
+        if port_held_by_lock_file(port_name):
+            return False
+        if other_process_holds_device(port_name):
+            return False
+        return True
+
+    def is_port_available(self, port_name):
+        """True when the port is free. Windows stays an open-and-close probe.
+
+        Linux is In Use when that probe fails, a non-blocking flock fails,
+        a live LCK.. file exists, or another process has the device open.
+        The probe passes lock=False and does not leave flock or TIOCEXCL set.
+        A port this app already holds is not probed (see _is_held_open_port).
+        """
+        if os.name != "posix":
+            return self._port_available_windows(port_name)
+        return self._port_available_posix(port_name)
 
     def update_ports_from_data(self):
         self._refresh_in_use_button_label()
