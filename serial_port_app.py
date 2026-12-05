@@ -63,6 +63,11 @@ from serial_selector.picker_logic import (
     AUTOMATED_SCANS_OFF_LABEL,
     apply_device_pick,
     apply_header_button_click,
+    apply_known_port_availability,
+    auto_port_scan_plan,
+    auto_scan_should_publish,
+    known_ports_to_probe,
+    port_status_change_message,
     automated_identifying_label,
     automated_table_is_empty,
     choose_displayed_baud,
@@ -118,6 +123,7 @@ SELECTOR_SETTINGS_JSON = "selector_settings.json"
 
 APP_VERSION = "3.0"
 AUTO_PORT_SCAN_MS = 1000  # wait before each auto port-scan sequence
+AUTO_STATUS_RECHECK_MS = 5000  # recheck Available/In Use; each probe opens the port
 NO_PORTS_LABEL = "No Ports Available"
 AUTO_DEVICE_SCAN_MS = 1000  # repeat once a second when the header box is checked
 PORT_OPEN_TIMEOUT = 0.15  # seconds; faster availability probe
@@ -527,6 +533,7 @@ class SerialPortApp:
         self._device_scan_running = False
         self._device_scan_after_port = False
         self._port_scan_full = False
+        self._last_status_recheck_ms = None
         self._auto_port_after_id = None
         self._auto_device_after_id = None
         self._settings_dialog = None
@@ -3597,9 +3604,17 @@ class SerialPortApp:
             current_ports = set(by_device)
             known_ports = set(self.known_ports)
             port_data = list(self.port_data)
-
-            if fast and current_ports == known_ports:
-                # Still refresh availability cheaply only on full/manual paths
+            now_ms = int(time.monotonic() * 1000)
+            ports_unchanged = current_ports == known_ports
+            recheck_known, finish_early = auto_port_scan_plan(
+                fast=fast,
+                ports_unchanged=ports_unchanged,
+                now_ms=now_ms,
+                last_recheck_ms=getattr(self, "_last_status_recheck_ms", None),
+                interval_ms=AUTO_STATUS_RECHECK_MS,
+            )
+            if finish_early:
+                # Same OS ports, and the 5s Available/In Use probe is not due.
                 self.root.after(0, self._finish_port_scan)
                 return
 
@@ -3607,7 +3622,9 @@ class SerialPortApp:
             known_ports = current_ports
             port_data = [entry for entry in port_data if entry[1] in current_ports]
 
+            status_changes = []
             if not fast:
+                self._last_status_recheck_ms = now_ms
                 for index, entry in enumerate(port_data):
                     status, port, vendor_id, device_name, description, baud = entry
                     if self._is_held_open_port(port, status):
@@ -3627,6 +3644,15 @@ class SerialPortApp:
                         description,
                         baud if updated_status == "Identified" else None,
                     )
+            elif recheck_known:
+                # At most every AUTO_STATUS_RECHECK_MS. Do not probe Open
+                # (full/manual scans still log "Skipped, port is Open") or
+                # Identified rows. Log only a status that actually changes.
+                self._last_status_recheck_ms = now_ms
+                port_data, status_changes = self._recheck_known_port_status(port_data)
+                for port, old_status, new_status in status_changes:
+                    close_header()
+                    self._log(port_status_change_message(port, old_status, new_status))
 
             for port_info in comports:
                 if port_info.device not in new_ports:
@@ -3647,6 +3673,10 @@ class SerialPortApp:
                 port_data.append(
                     (status, port_info.device, vendor_id, None, description, None)
                 )
+
+            if not auto_scan_should_publish(fast, ports_unchanged, status_changes):
+                self.root.after(0, self._finish_port_scan)
+                return
 
             self.root.after(
                 0,
@@ -3687,6 +3717,14 @@ class SerialPortApp:
             self._device_scan_after_port = False
             if self.device_scan_var.get() and not self._device_scan_running:
                 self.scan_available_ports()
+
+    def _recheck_known_port_status(self, port_data):
+        """Probe known Available / In Use rows. Never opens an Open port."""
+        held = getattr(self, "_held_port", None)
+        skip = (held,) if held else ()
+        targets = known_ports_to_probe(port_data, skip)
+        availability = {port: bool(self.is_port_available(port)) for port in targets}
+        return apply_known_port_availability(port_data, availability, skip)
 
     def is_port_available(self, port_name):
         try:

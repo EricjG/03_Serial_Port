@@ -1298,6 +1298,120 @@ def visible_tree_rows(rows, include_in_use, extra=()):
     return visible
 
 
+def status_recheck_due(now_ms, last_recheck_ms, interval_ms):
+    """True when known-port Available / In Use should be probed again.
+
+    `last_recheck_ms` is None until the first probe. Elapsed time is
+    compared in milliseconds; equal to `interval_ms` is due.
+    """
+    if last_recheck_ms is None:
+        return True
+    return (now_ms - last_recheck_ms) >= interval_ms
+
+
+def auto_port_scan_plan(
+    *,
+    fast,
+    ports_unchanged,
+    now_ms,
+    last_recheck_ms,
+    interval_ms,
+):
+    """What this port-scan pass should do.
+
+    A fast auto pass compares the OS port set every time (that check does
+    not open a port). It probes known Available / In Use rows only when
+    `interval_ms` has elapsed. A changed port set does not by itself
+    recheck ports already listed. Full and manual scans (`fast` false)
+    always recheck and never take the early exit.
+
+    Returns `(recheck_known_status, finish_early)`.
+    `finish_early` is the cheap path: fast, same ports, recheck not due.
+    """
+    if not fast:
+        return True, False
+    due = status_recheck_due(now_ms, last_recheck_ms, interval_ms)
+    if ports_unchanged and not due:
+        return False, True
+    return bool(due), False
+
+
+def auto_scan_should_publish(fast, ports_unchanged, status_changes):
+    """False when a fast pass has nothing new for the list.
+
+    Added or removed ports publish. A real Available / In Use change
+    publishes. An unchanged status recheck does not rebuild the list.
+    """
+    if not fast or not ports_unchanged:
+        return True
+    return bool(status_changes)
+
+
+def known_ports_to_probe(rows, skip_ports=()):
+    """Ports whose Available / In Use status an auto scan may open.
+
+    Open and Identified rows are left alone. `skip_ports` is a port this
+    app is holding Open even if its row is not marked Open yet.
+    """
+    skip = {port for port in skip_ports or () if port}
+    names = []
+    seen = set()
+    for row in rows or ():
+        if not row or len(row) < 2:
+            continue
+        status, port = row[0], row[1]
+        if not port or port in skip or port in seen:
+            continue
+        if status not in (STATUS_AVAILABLE, STATUS_IN_USE):
+            continue
+        seen.add(port)
+        names.append(port)
+    return names
+
+
+def apply_known_port_availability(rows, availability, skip_ports=()):
+    """Return `(rows, changes)` after a known-port availability probe.
+
+    `availability` maps port -> True when the port opened (Available).
+    Only Available / In Use rows whose status actually changes are
+    replaced. Open, Identified, skipped, and unprobed rows are copied
+    through. Baud is cleared on a change (it is kept only for Identified).
+
+    `changes` is `(port, old_status, new_status)` in row order.
+    """
+    skip = {port for port in skip_ports or () if port}
+    availability = availability or {}
+    updated = []
+    changes = []
+    for row in rows or ():
+        if not row or len(row) < 2:
+            updated.append(row)
+            continue
+        status, port = row[0], row[1]
+        if port not in availability or not port or port in skip:
+            updated.append(row)
+            continue
+        if status not in (STATUS_AVAILABLE, STATUS_IN_USE):
+            updated.append(row)
+            continue
+        new_status = STATUS_AVAILABLE if availability[port] else STATUS_IN_USE
+        if new_status == status:
+            updated.append(row)
+            continue
+        fields = list(row)
+        fields[0] = new_status
+        if len(fields) > 5:
+            fields[5] = None
+        updated.append(tuple(fields))
+        changes.append((port, status, new_status))
+    return updated, changes
+
+
+def port_status_change_message(port, old_status, new_status):
+    """One console line when Available and In Use swap."""
+    return f"{port}: {old_status} -> {new_status}"
+
+
 def automated_table_is_empty(visible_rows):
     """True when the Automated table has no shown rows (including filter-hidden)."""
     return not bool(visible_rows)

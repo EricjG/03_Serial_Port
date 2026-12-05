@@ -66,6 +66,8 @@ Run `python serial_port_app.py` from that `.venv`, or Run in Cursor using `.vsco
 - Serial port / device picker: `python serial_port_app.py`
 - Device editor: moved out of this repo. It now lives in GitHub repo `EricjG/Serial-Port-Device-Testing`.
 
+**Scan Ports** is on by default. That pass runs once a second and only compares the OS port list. It rechecks Available / In Use for ports already shown at most every 5 seconds (each check opens and closes the port and can toggle DTR). A port this app has Open is not probed, Identified rows are left alone, and the list updates only when a status changes.
+
 ## Tests
 
 The tests do not need a serial cable or a window. From this folder:
