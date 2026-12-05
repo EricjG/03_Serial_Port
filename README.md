@@ -13,7 +13,6 @@ Equipment manuals live on Eric's Google Drive, not in this repo.
 
 ```
 serial_port_app.py
-run.bat
 requirements.txt
 README.md
 .gitignore
@@ -33,7 +32,7 @@ docs/
 archive/
 ```
 
-- `serial_port_app.py` — picker app. `run.bat` launches it from this folder.
+- `serial_port_app.py` — picker app. Run `python serial_port_app.py` from this folder.
 - `serial_selector/` — package (`picker_logic.py`, `device_data.py`, `tooltips.py`, `app_icon.py`).
 - `data/` — `devices.json`, `serial_ports.json`, `devices_info.json`.
 - `assets/` — window icons (`serial_icon.*`).
@@ -60,11 +59,11 @@ pip install -r requirements.txt
 After cloning, from this folder run `python -m venv .venv` and `.venv\Scripts\pip install -r requirements.txt` (the activate step above does the same install).
 Cursor then picks up `.venv` automatically from `.vscode/settings.json`.
 
-`run.bat` already uses `.venv\Scripts\python.exe`, so you only need to do the steps above once.
+Run `python serial_port_app.py` from that `.venv`, or Run in Cursor using `.vscode/launch.json`.
 
 ## How to run
 
-- Serial port / device picker: double-click `run.bat`, or run `python serial_port_app.py`
+- Serial port / device picker: `python serial_port_app.py`
 - Device editor: moved out of this repo. It now lives in GitHub repo `EricjG/Serial-Port-Device-Testing`.
 
 ## Tests
@@ -109,7 +108,7 @@ Results: `Matched`, `No response`, `No match: '<first ~30 chars, repr-escaped>'`
 
 Identified rows (and Open rows that still have that identified device) show manufacturer, model, and short description from `devices_info.json` when present (falling back field-by-field to `devices.json`). If `sequence.identify.append_response` is true, the formatted `device_column` is appended after that name, separated by ` - ` (for example `MUX Wiring MB607 Body Control Module - Revision 1.01`). If it is false, the response text is never shown. The bottom Device Status field uses the same string.
 
-**Select** prints JSON of the open-port specs plus the identified device, then quits. The object has only `port`, `baud`, `data_bits`, `stop_bits`, `parity`, `flow_control`, and `device`. `device` is `{manufacturer, model, short_description}` after Identify/Scan confirms a device, or `null` if none was identified. If no port is chosen, `"port"` is `null` and the window stays open. **Exit** (and the window X) still prints `{"result": null}`. Run from a terminal (`run.bat`) so you can see that JSON.
+**Select** prints JSON of the open-port specs plus the identified device, then quits. The object has only `port`, `baud`, `data_bits`, `stop_bits`, `parity`, `flow_control`, and `device`. `device` is `{manufacturer, model, short_description}` after Identify/Scan confirms a device, or `null` if none was identified. If no port is chosen, `"port"` is `null` and the window stays open. **Exit** (and the window X) still prints `{"result": null}`. Run `python serial_port_app.py` from a terminal so you can see that JSON.
 
 Example after identifying a SIM7080 on COM3:
 
