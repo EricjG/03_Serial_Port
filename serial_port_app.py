@@ -129,6 +129,9 @@ AUTO_PORT_SCAN_MS = 1000  # wait before each auto port-scan sequence
 AUTO_STATUS_RECHECK_MS = 5000  # recheck Available/In Use; each probe opens the port
 NO_PORTS_LABEL = "No Ports Available"
 AUTO_DEVICE_SCAN_MS = 1000  # repeat once a second when the header box is checked
+# Open polls these flags on the Tk thread. Do not join a scan worker.
+OPEN_WAIT_POLL_MS = 50
+OPEN_WAIT_STATUS = "Waiting for scan to finish..."
 PORT_OPEN_TIMEOUT = 0.15  # seconds; faster availability probe
 
 # pyserial: ser.dtr = True asserts DTR (this adapter's TTL pin goes LOW);
@@ -542,6 +545,10 @@ class SerialPortApp:
         self._startup_device_scan_pending = False
         self._pending_priority_ports = []
         self._device_scan_enabled = False
+        self._device_scan_stop_after_current = False
+        self._open_wait_pending = False
+        self._open_wait_port = None
+        self._open_wait_after_id = None
         self._port_scan_full = False
         self._last_status_recheck_ms = None
         self._auto_port_after_id = None
@@ -1832,7 +1839,8 @@ class SerialPortApp:
 
     def _size_status_fields(self):
         self._size_outlined_status_value(
-            getattr(self, "port_status_entry", None), port_status_size_samples()
+            getattr(self, "port_status_entry", None),
+            port_status_size_samples(OPEN_WAIT_STATUS),
         )
         self._size_outlined_status_value(
             getattr(self, "device_status_entry", None),
@@ -2688,6 +2696,9 @@ class SerialPortApp:
         self._show_bottom_port_status(port)
 
     def _show_bottom_port_status(self, port=None):
+        if getattr(self, "_open_wait_pending", False):
+            self._set_message_lines(port_text=OPEN_WAIT_STATUS)
+            return
         if self._automated_table_is_empty():
             self._set_message_lines(
                 port_text=bottom_port_status_for_visible_rows((), port)
@@ -2808,10 +2819,11 @@ class SerialPortApp:
             getattr(self, "settings_baud_combo", None), state["baud"], editable=True
         )
         self._set_button_enabled(getattr(self, "settings_summary", None), state["settings"])
+        waiting = bool(getattr(self, "_open_wait_pending", False))
         self._set_button_enabled(
             getattr(self, "open_port_button", None),
-            state["open"],
-            text=state["open_label"],
+            False if waiting else state["open"],
+            text="Open" if waiting else state["open_label"],
         )
         self._set_combo_enabled(
             getattr(self, "settings_device_combo", None), state["device"]
@@ -2950,15 +2962,33 @@ class SerialPortApp:
         port = self._selected_port()
         if not port:
             return
-        if self._held_port == port:
-            self._release_serial()
-            self._held_port = None
-            self._log(f"Closed {port}")
-            row = self._port_row(port)
-            status = "Identified" if row and row[3] else "Available"
-            self._set_port_row(port, status=status, keep_device=True)
-            self._store_bottom_port_status(port, PORT_STATUS_KIND_SELECTED)
+        # Close of the port this app already holds. Scan boxes stay as they are.
+        if getattr(self, "_held_port", None) == port:
+            self._close_held_port(port)
             return
+        if getattr(self, "_open_wait_pending", False):
+            return
+        self._stop_scans_for_open()
+        if self._scan_work_in_flight():
+            self._open_wait_pending = True
+            self._open_wait_port = port
+            self._show_open_wait()
+            self._schedule_open_wait_poll()
+            return
+        self._open_port_now(port)
+
+    def _close_held_port(self, port):
+        self._release_serial()
+        self._held_port = None
+        self._log(f"Closed {port}")
+        row = self._port_row(port)
+        status = "Identified" if row and row[3] else "Available"
+        self._set_port_row(port, status=status, keep_device=True)
+        self._store_bottom_port_status(port, PORT_STATUS_KIND_SELECTED)
+
+    def _open_port_now(self, port):
+        """Open `port` with the shown Baud and Settings. FR-23 after FR-41."""
+        self._device_scan_stop_after_current = False
         self._release_serial()
         self._held_port = None
         if not self._reopen_held(port):
@@ -2975,6 +3005,97 @@ class SerialPortApp:
             PORT_STATUS_KIND_OPENED,
             **bottom_port_status_fields_from_serial_settings(settings),
         )
+
+    def _stop_scans_for_open(self):
+        """Uncheck Scan Ports and Scan Devices. Leave In Use alone.
+
+        Header buttons go through apply_header_button_click, which checks
+        In Use when that button is pressed. Open must not.
+        """
+        self._suppress_auto_toggle = True
+        try:
+            port_var = getattr(self, "auto_port_scan_var", None)
+            device_var = getattr(self, "device_scan_var", None)
+            if port_var is not None:
+                port_var.set(False)
+            if device_var is not None:
+                device_var.set(False)
+        finally:
+            self._suppress_auto_toggle = False
+        self._cancel_auto_port_scan()
+        self._cancel_auto_device_scan()
+        # Worker reads this instead of the Tk var. False stops new probes.
+        self._device_scan_enabled = False
+        # Do not let _finish_port_scan start a one-shot or a queued device scan.
+        self._startup_device_scan_pending = False
+        self._device_scan_after_port = False
+        self._device_scan_stop_after_current = True
+        publish = getattr(self, "_publish_automated_label", None)
+        if callable(publish):
+            publish()
+
+    def _scan_work_in_flight(self):
+        """Port scan (including the 5s recheck), device scan, or Identify.
+
+        Manual Identify, the startup one-shot, a new-port identify, and ping
+        all hold _device_scan_running until the worker's UI callback.
+        """
+        return bool(getattr(self, "_port_scan_running", False)) or bool(
+            getattr(self, "_device_scan_running", False)
+        )
+
+    def _show_open_wait(self):
+        """Button stays Open and is disabled. Port Status says why."""
+        self._set_button_enabled(
+            getattr(self, "open_port_button", None), False, text="Open"
+        )
+        self._set_message_lines(port_text=OPEN_WAIT_STATUS)
+
+    def _schedule_open_wait_poll(self):
+        """Poll on the Tk thread. Never join() a worker here."""
+        root = getattr(self, "root", None)
+        after = getattr(root, "after", None)
+        if not callable(after):
+            return
+        try:
+            self._open_wait_after_id = after(OPEN_WAIT_POLL_MS, self._poll_open_wait)
+        except tk.TclError:
+            self._open_wait_after_id = None
+
+    def _poll_open_wait(self):
+        self._open_wait_after_id = None
+        if not getattr(self, "_open_wait_pending", False):
+            return
+        if self._scan_work_in_flight():
+            self._show_open_wait()
+            self._schedule_open_wait_poll()
+            return
+        port = getattr(self, "_open_wait_port", None)
+        self._open_wait_pending = False
+        self._open_wait_port = None
+        if port:
+            self._open_port_now(port)
+
+    def _drop_pending_open(self):
+        """Exit / shutdown: do not open after the window is going away."""
+        self._open_wait_pending = False
+        self._open_wait_port = None
+        after_id = getattr(self, "_open_wait_after_id", None)
+        self._open_wait_after_id = None
+        if after_id is None:
+            return
+        root = getattr(self, "root", None)
+        cancel = getattr(root, "after_cancel", None)
+        if not callable(cancel):
+            return
+        try:
+            cancel(after_id)
+        except tk.TclError:
+            pass
+
+    def _device_scan_halted(self):
+        """Open asked the device-scan worker to stop after the current probe."""
+        return bool(getattr(self, "_device_scan_stop_after_current", False))
 
     def _apply_connection_scan(self, port, found, settings, was_open, device=None):
         if found:
@@ -3555,7 +3676,7 @@ class SerialPortApp:
         self._port_status_wrap = port_wrap
         self._status_wraps.append(port_wrap)
         self._size_outlined_status_value(
-            self.port_status_entry, port_status_size_samples()
+            self.port_status_entry, port_status_size_samples(OPEN_WAIT_STATUS)
         )
 
         self._device_status_caption = status_label(2, "Device:", (0, UI_GAP))
@@ -3587,6 +3708,7 @@ class SerialPortApp:
         self._shutdown()
 
     def _shutdown(self):
+        self._drop_pending_open()
         try:
             self._save_window_placement()
         except Exception:
@@ -3694,21 +3816,25 @@ class SerialPortApp:
             return False
         return any(parse_usb_id(item) == vid for item in vendor_ids)
 
+    def _cancel_after_id(self, attr):
+        after_id = getattr(self, attr, None)
+        setattr(self, attr, None)
+        if after_id is None:
+            return
+        root = getattr(self, "root", None)
+        cancel = getattr(root, "after_cancel", None)
+        if not callable(cancel):
+            return
+        try:
+            cancel(after_id)
+        except tk.TclError:
+            pass
+
     def _cancel_auto_port_scan(self):
-        if self._auto_port_after_id is not None:
-            try:
-                self.root.after_cancel(self._auto_port_after_id)
-            except tk.TclError:
-                pass
-            self._auto_port_after_id = None
+        self._cancel_after_id("_auto_port_after_id")
 
     def _cancel_auto_device_scan(self):
-        if self._auto_device_after_id is not None:
-            try:
-                self.root.after_cancel(self._auto_device_after_id)
-            except tk.TclError:
-                pass
-            self._auto_device_after_id = None
+        self._cancel_after_id("_auto_device_after_id")
 
     def _clear_auto_scans(self):
         """Exit/shutdown: uncheck auto-repeat and cancel scheduled loops."""
@@ -4245,10 +4371,20 @@ class SerialPortApp:
             seen = {entry[1] for entry, _priority in queue}
             index = 0
             while index < len(queue):
+                # Open unchecked the boxes: do not start another port.
+                # A startup one-shot that began with the box already off
+                # keeps going unless Open set this flag.
+                if self._device_scan_halted():
+                    break
                 entry, priority = queue[index]
                 index += 1
                 outcome = self._probe_listed_port(entry, by_device, device_definitions)
                 self._publish_device_probe(entry, outcome)
+                # Finish the probe already in progress, then stop. This
+                # covers ports that are not a priority new-port; the old
+                # priority-only break left those running and delayed Open.
+                if self._device_scan_halted():
+                    break
                 # A new port was just identified (or missed). Keep going only
                 # while Scan Devices is still on.
                 if priority and not self._device_scan_box_on():
