@@ -1858,29 +1858,25 @@ class DevicePickAndHandoffTests(unittest.TestCase):
         app.device_status_var.get.return_value = "Identified"
 
         payload = app._select_handoff_payload()
+        self.assertEqual(list(payload), ["port_settings", "device_identified"])
+        settings = payload["port_settings"]
         self.assertEqual(
-            set(payload),
-            {
-                "port",
-                "baud",
-                "data_bits",
-                "stop_bits",
-                "parity",
-                "flow_control",
-                "device",
-            },
+            list(settings),
+            ["port", "baud", "data_bits", "stop_bits", "parity", "flow_control"],
         )
-        self.assertEqual(payload["port"], "COM3")
+        self.assertEqual(settings["port"], "COM3")
         app.settings_port_var.get.return_value = "COM 3"
-        self.assertEqual(app._select_handoff_payload()["port"], "COM3")
-        self.assertEqual(SerialPortApp._selected_port(app), "COM3")
-        self.assertEqual(payload["baud"], 115200)
-        self.assertEqual(payload["data_bits"], 8)
-        self.assertEqual(payload["stop_bits"], 1)
-        self.assertEqual(payload["parity"], "None")
-        self.assertEqual(payload["flow_control"], "None")
         self.assertEqual(
-            payload["device"],
+            app._select_handoff_payload()["port_settings"]["port"], "COM3"
+        )
+        self.assertEqual(SerialPortApp._selected_port(app), "COM3")
+        self.assertEqual(settings["baud"], 115200)
+        self.assertEqual(settings["data_bits"], 8)
+        self.assertEqual(settings["stop_bits"], 1)
+        self.assertEqual(settings["parity"], "None")
+        self.assertEqual(settings["flow_control"], "None")
+        self.assertEqual(
+            payload["device_identified"],
             {
                 "manufacturer": "MUX Wiring",
                 "model": "MB607",
@@ -1889,6 +1885,7 @@ class DevicePickAndHandoffTests(unittest.TestCase):
         )
         for dropped in (
             "result",
+            "device",
             "settings",
             "port_status",
             "device_status",
@@ -1896,24 +1893,62 @@ class DevicePickAndHandoffTests(unittest.TestCase):
             "device_attributes",
         ):
             self.assertNotIn(dropped, payload)
-        self.assertNotIn("type", payload["device"])
-        self.assertNotIn("long_description", payload["device"])
-        self.assertNotIn("device_column", payload["device"])
+        self.assertNotIn("type", payload["device_identified"])
+        self.assertNotIn("long_description", payload["device_identified"])
+        self.assertNotIn("device_column", payload["device_identified"])
 
         app._identified_device_by_port = {}
         unidentified = app._select_handoff_payload()
-        self.assertEqual(unidentified["port"], "COM3")
-        self.assertIsNone(unidentified["device"])
+        self.assertEqual(unidentified["port_settings"]["port"], "COM3")
+        self.assertEqual(unidentified["port_settings"]["baud"], 115200)
+        self.assertEqual(
+            unidentified["device_identified"],
+            {
+                "manufacturer": None,
+                "model": None,
+                "short_description": None,
+            },
+        )
+        self.assertNotIn("Null", json.dumps(unidentified))
 
         app.settings_port_var.get.return_value = ""
         app.port_data = []
         empty = app._select_handoff_payload()
-        self.assertIsNone(empty["port"])
-        self.assertIsNone(empty["device"])
+        self.assertIsNone(empty["port_settings"]["port"])
+        self.assertEqual(empty["port_settings"]["baud"], 115200)
+        self.assertEqual(
+            empty["device_identified"],
+            {
+                "manufacturer": None,
+                "model": None,
+                "short_description": None,
+            },
+        )
 
-    def test_exit_payload_is_null_result(self):
-        self.assertEqual(exit_handoff_payload(), {"result": None})
-        self.assertEqual(json.dumps(exit_handoff_payload()), '{"result": null}')
+    def test_exit_payload_is_both_groups_null(self):
+        payload = exit_handoff_payload()
+        self.assertEqual(
+            payload,
+            {
+                "port_settings": {
+                    "port": None,
+                    "baud": None,
+                    "data_bits": None,
+                    "stop_bits": None,
+                    "parity": None,
+                    "flow_control": None,
+                },
+                "device_identified": {
+                    "manufacturer": None,
+                    "model": None,
+                    "short_description": None,
+                },
+            },
+        )
+        text = json.dumps(payload, indent=2)
+        self.assertNotIn('"result"', text)
+        self.assertNotIn("Null", text)
+        self.assertIn("\n  ", text)
 
     def test_status_fields_size_from_label_reqwidth(self):
         app = _bare_app()

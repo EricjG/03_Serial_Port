@@ -3174,7 +3174,7 @@ class SerialPortApp:
 
     def _on_select_port(self):
         payload = self._select_handoff_payload()
-        port = payload.get("port")
+        port = (payload.get("port_settings") or {}).get("port")
         if port:
             self._log(f"Selected port: {port}")
         self._print_handoff_json(payload)

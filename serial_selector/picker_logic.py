@@ -1210,12 +1210,27 @@ def record_identify_failure(device, fail_count=0, fail_key=None):
     }
 
 
+_HANDOFF_PORT_KEYS = (
+    "port",
+    "baud",
+    "data_bits",
+    "stop_bits",
+    "parity",
+    "flow_control",
+)
+_HANDOFF_DEVICE_KEYS = ("manufacturer", "model", "short_description")
+
+
+def _handoff_nulls(keys):
+    return {key: None for key in keys}
+
+
 def exit_handoff_payload():
-    """Window X / Exit: empty result for the calling app."""
-    return {"result": None}
-
-
-_SELECT_DEVICE_KEYS = ("manufacturer", "model", "short_description")
+    """Window X / Exit: both groups present, every key JSON null."""
+    return {
+        "port_settings": _handoff_nulls(_HANDOFF_PORT_KEYS),
+        "device_identified": _handoff_nulls(_HANDOFF_DEVICE_KEYS),
+    }
 
 
 def select_handoff_payload(
@@ -1228,22 +1243,24 @@ def select_handoff_payload(
     flow_control=None,
     device=None,
 ):
-    """Select payload: open-port specs plus identified device, or null device."""
+    """Select: port_settings as given; device_identified filled, or every key null."""
     if device:
-        payload_device = {
+        identified = {
             key: (device.get(key) or "") if isinstance(device, dict) else ""
-            for key in _SELECT_DEVICE_KEYS
+            for key in _HANDOFF_DEVICE_KEYS
         }
     else:
-        payload_device = None
+        identified = _handoff_nulls(_HANDOFF_DEVICE_KEYS)
     return {
-        "port": port,
-        "baud": baud,
-        "data_bits": data_bits,
-        "stop_bits": stop_bits,
-        "parity": parity,
-        "flow_control": flow_control,
-        "device": payload_device,
+        "port_settings": {
+            "port": port,
+            "baud": baud,
+            "data_bits": data_bits,
+            "stop_bits": stop_bits,
+            "parity": parity,
+            "flow_control": flow_control,
+        },
+        "device_identified": identified,
     }
 
 
