@@ -29,6 +29,7 @@ from serial_selector.device_data import (
     catalog_identified_labels,
     connected_device_label,
     default_baud,
+    dropdown_baud_rates,
     device_identity_fields,
     device_matches_ids,
     devices_info_list,
@@ -44,6 +45,7 @@ from serial_selector.device_data import (
     run_device_sequence,
     run_sequence_step,
     scan_controller_ids,
+    serial_profiles,
     uart_ic_label,
     uart_ic_list,
 )
@@ -105,7 +107,7 @@ from serial_selector.picker_logic import (
     longest_settings_text,
     port_status_size_samples,
     picker_control_state,
-    picker_device_label,
+    device_dropdown_label,
     parse_window_geometry,
     port_combo_display,
     port_combo_values,
@@ -1570,7 +1572,7 @@ class SerialPortApp:
         device_col = tk.Frame(box2, bg=white)
         device_col.grid(row=0, column=0, sticky="nsew")
         self._field_label(device_col, "Device", white).pack(anchor="w")
-        device_names = [label for label, _device in self._device_entries]
+        device_names = [entry[0] for entry in self._device_entries]
         if not device_names:
             device_names = ["(no devices)"]
         self.settings_device_var.set(device_names[0])
@@ -1917,7 +1919,9 @@ class SerialPortApp:
         row = self._port_row(port) if port else None
         item_baud = row[5] if row and len(row) > 5 else None
         device = (getattr(self, "_identified_device_by_port", None) or {}).get(port)
-        item_settings = ui_settings_from_device(device) if device else None
+        item_settings = (
+            ui_settings_from_device(device, baud=item_baud) if device else None
+        )
         return item_baud, item_settings
 
     def _baud_and_settings_match_item(self, port):
@@ -2263,13 +2267,41 @@ class SerialPortApp:
             pass
 
     def _rebuild_device_entries(self):
-        """Full catalog. Scan/Identify apply device_matches_ids per port; no dropdown filter."""
+        """One dropdown row per baud_rates item. A scalar settings set is shared.
+
+        Rows are (label, device, baud, settings). settings is the UI dict for
+        that baud (data bits, parity, stop bits, flow). Not a cross product.
+        """
         devices = self.device_definitions.get("devices", [])
         bases = []
+        rows = []
         for item in devices:
-            baud = default_baud(item)
-            bases.append(picker_device_label(item, self.format_baud(baud)) or "device")
-        self._device_entries = list(zip(unique_device_labels(bases), devices))
+            for baud in dropdown_baud_rates(item):
+                shown = self.format_baud(baud)
+                settings = ui_settings_from_device(item, baud=baud)
+                bases.append(device_dropdown_label(item, shown, settings))
+                rows.append((item, baud, settings))
+        labels = unique_device_labels(bases)
+        self._device_entries = [
+            (label, item, baud, settings)
+            for label, (item, baud, settings) in zip(labels, rows)
+        ]
+
+    def _entry_parts(self, entry):
+        """(label, device, baud or None, settings or None). 2-tuples still work."""
+        if not entry:
+            return "", None, None, None
+        label = entry[0]
+        device = entry[1] if len(entry) > 1 else None
+        baud = entry[2] if len(entry) > 2 else None
+        settings = entry[3] if len(entry) > 3 else None
+        return label, device, baud, settings
+
+    def _device_entry_rows(self):
+        return [
+            self._entry_parts(entry)
+            for entry in (getattr(self, "_device_entries", None) or ())
+        ]
 
     def _port_ids_for_match(self, port):
         """VID:PID string from the port list row, or None."""
@@ -2349,7 +2381,7 @@ class SerialPortApp:
 
     def _refresh_device_ui(self, *, apply_baud=False):
         self._rebuild_device_entries()
-        names = [label for label, _device in self._device_entries] or ["(no devices)"]
+        names = [entry[0] for entry in self._device_entries] or ["(no devices)"]
         combo = getattr(self, "settings_device_combo", None)
         if combo is not None:
             current = self.settings_device_var.get()
@@ -2361,26 +2393,156 @@ class SerialPortApp:
             device, apply_default=apply_baud and not self._held_port
         )
 
-    def _device_for_unique_label(self, label):
-        return next(
-            (item for unique, item in self._device_entries if unique == label),
-            None,
-        )
+    def _entry_for_label(self, label):
+        for row in self._device_entry_rows():
+            if row[0] == label:
+                return row
+        return "", None, None, None
 
-    def _unique_label_for_device(self, device, found_label=None, baud=None):
+    def _device_for_unique_label(self, label):
+        return self._entry_for_label(label)[1]
+
+    def _bauds_equal(self, left, right):
+        if left is None or right is None:
+            return False
+        try:
+            return int(left) == int(right)
+        except (TypeError, ValueError):
+            return str(left) == str(right)
+
+    def _entry_settings_match(self, entry_settings, probe):
+        """True when probe doesn't disagree with this row's data/parity/stop."""
+        if not isinstance(entry_settings, dict) or not isinstance(probe, dict):
+            return True
+        if not any(key in probe for key in ("bytesize", "parity", "stopbits", "baudrate")):
+            for key in ("data_bits", "stop_bits", "parity", "flow_control"):
+                if key in probe and str(probe.get(key)) != str(entry_settings.get(key)):
+                    return False
+            return True
+        try:
+            data = int(float(entry_settings.get("data_bits")))
+            if "bytesize" in probe and int(probe.get("bytesize")) != data:
+                return False
+        except (TypeError, ValueError):
+            return False
+        if "parity" in probe:
+            probe_parity = "" if probe.get("parity") is None else str(probe.get("parity")).strip()
+            entry_parity = "" if entry_settings.get("parity") is None else str(
+                entry_settings.get("parity")
+            ).strip()
+            words = {
+                "N": "None",
+                "NONE": "None",
+                "O": "Odd",
+                "ODD": "Odd",
+                "E": "Even",
+                "EVEN": "Even",
+                "M": "Mark",
+                "MARK": "Mark",
+                "S": "Space",
+                "SPACE": "Space",
+            }
+            if words.get(probe_parity.upper(), probe_parity) != entry_parity:
+                return False
+        if "stopbits" in probe:
+            try:
+                stop = float(probe.get("stopbits"))
+                if stop == int(stop):
+                    stop = int(stop)
+            except (TypeError, ValueError):
+                return False
+            if str(stop) != str(entry_settings.get("stop_bits")):
+                return False
+        return True
+
+    def _unique_label_for_device(self, device, found_label=None, baud=None, settings=None):
+        """Dropdown row for this device at the baud (and settings) that worked."""
+        entries = self._device_entry_rows()
+
+        def same_device(item):
+            if item is None or device is None:
+                return False
+            if item is device:
+                return True
+            key = device_identity_key(item)
+            return key is not None and key == device_identity_key(device)
+
+        def baud_matches(entry_baud, item):
+            if baud is None:
+                return True
+            if entry_baud is not None:
+                return self._bauds_equal(entry_baud, baud)
+            rates = ((item or {}).get("serial_parameters") or {}).get("baud_rates") or []
+            try:
+                return int(baud) in [int(rate) for rate in rates]
+            except (TypeError, ValueError):
+                return baud in rates
+
         if device is not None:
-            for unique, item in self._device_entries:
-                if item is device:
-                    return unique
+            pool = [
+                row
+                for row in entries
+                if same_device(row[1]) and baud_matches(row[2], row[1])
+            ]
+            if baud is not None:
+                exact = [
+                    row
+                    for row in pool
+                    if row[2] is not None and self._bauds_equal(row[2], baud)
+                ]
+                if exact:
+                    tuned = [
+                        row
+                        for row in exact
+                        if self._entry_settings_match(row[3], settings)
+                    ]
+                    return (tuned or exact)[0][0]
+            if pool:
+                return pool[0][0]
         if found_label:
-            for unique, item in self._device_entries:
+            for label, item, entry_baud, entry_settings in entries:
                 if self._connected_device_label(item) != found_label:
                     continue
-                item_bauds = (item.get("serial_parameters") or {}).get("baud_rates") or []
-                if baud is None or baud in item_bauds:
-                    return unique
+                if not baud_matches(entry_baud, item):
+                    continue
+                if settings and not self._entry_settings_match(entry_settings, settings):
+                    continue
+                return label
             return found_label
         return ""
+
+    def _select_device_entry(self, device, baud=None, settings=None, found_label=None):
+        """Point the Device dropdown at the working baud. Does not apply settings."""
+        var = getattr(self, "settings_device_var", None)
+        if var is None:
+            return
+        unique = self._unique_label_for_device(
+            device,
+            found_label=found_label
+            if found_label is not None
+            else connected_device_label(device),
+            baud=baud,
+            settings=settings,
+        )
+        if not unique:
+            return
+        self._suppress_device_apply = True
+        try:
+            var.set(unique)
+        finally:
+            self._suppress_device_apply = False
+
+    def _select_worked_entry(self, port, device, baud=None, settings=None):
+        """After Scan/Identify, select that baud's row on the port being viewed."""
+        selected = None
+        if getattr(self, "settings_port_var", None) is not None:
+            try:
+                selected = self._selected_port()
+            except (AttributeError, TypeError, tk.TclError):
+                selected = None
+        if selected and port and selected != port:
+            return
+        self._select_device_entry(device, baud=baud, settings=settings)
 
     def _refresh_settings_summary(self):
         text = self._format_settings_summary()
@@ -2491,6 +2653,7 @@ class SerialPortApp:
             self.settings_port_var.set(display)
         else:
             self._show_bottom_port_status(port)
+        self._align_device_to_selected_port()
 
     def _on_tree_double_click(self, _event=None):
         select_btn = getattr(self, "select_button", None)
@@ -2571,6 +2734,35 @@ class SerialPortApp:
         else:
             self._identified_device_by_port.pop(port, None)
 
+    def _align_device_to_selected_port(self):
+        """Bottom Device follows the selected port. Baud and Settings stay put.
+
+        An Identified row selects that baud's Device dropdown entry (no
+        settings apply) and shows the same Connected Device text. A port
+        with no identified device shows Nothing Identified.
+        """
+        port = None
+        try:
+            port = self._selected_port()
+        except (AttributeError, tk.TclError, TypeError):
+            port = None
+        identified = None
+        if port:
+            identified = (getattr(self, "_identified_device_by_port", None) or {}).get(
+                port
+            )
+        if not identified:
+            self._set_message_lines(device_text=DEVICE_STATUS_UNIDENTIFIED)
+            return
+        row = self._port_row(port) if hasattr(self, "port_data") else None
+        baud = row[5] if row and len(row) > 5 else None
+        self._select_device_entry(identified, baud=baud)
+        device_name = row[3] if row else None
+        label = self._identified_connected_text(identified, device_name)
+        self._set_message_lines(
+            device_text=label or DEVICE_STATUS_UNIDENTIFIED
+        )
+
     def _refresh_identified_device_message(self):
         if getattr(self, "_devices_load_error", None) and not getattr(
             self, "_device_entries", None
@@ -2626,7 +2818,7 @@ class SerialPortApp:
         )
         self._set_button_enabled(getattr(self, "identify_button", None), state["identify"])
         self._highlight_tree_port(port)
-        self._refresh_identified_device_message()
+        self._align_device_to_selected_port()
         self._refresh_baud_for_selected_port()
         self._refresh_select_button()
 
@@ -2787,7 +2979,10 @@ class SerialPortApp:
     def _apply_connection_scan(self, port, found, settings, was_open, device=None):
         if found:
             unique = self._unique_label_for_device(
-                device, found_label=connected_device_label(device), baud=settings.get("baudrate")
+                device,
+                found_label=connected_device_label(device),
+                baud=(settings or {}).get("baudrate"),
+                settings=settings,
             )
             self._suppress_device_apply = True
             self.settings_device_var.set(unique)
@@ -2946,6 +3141,28 @@ class SerialPortApp:
     def _probe_open_port(self, ser, device):
         match, _reply, error = self._probe_match(ser, device)
         return match is not None and not error
+
+    def _open_profile(self, device, baud=None):
+        """Paired data/parity/stop/flow for this baud. Scalar settings are shared."""
+        profiles = serial_profiles(device)
+        if baud is not None:
+            try:
+                baud_int = int(baud)
+            except (TypeError, ValueError):
+                baud_int = None
+            if baud_int is not None:
+                for profile in profiles:
+                    if profile.get("baud") == baud_int:
+                        return profile
+        return profiles[0] if profiles else {}
+
+    def _frame_from_profile(self, profile):
+        profile = profile or {}
+        return format_serial_frame(
+            profile.get("bytesize", 8),
+            profile.get("parity", "N"),
+            profile.get("stopbits", 1),
+        )
 
     def _serial_frame_from_params(self, params=None):
         params = params or {}
@@ -3870,17 +4087,18 @@ class SerialPortApp:
         ping = sequence.get("ping") if isinstance(sequence, dict) else None
         if not isinstance(ping, dict):
             return False
-        params = device.get("serial_parameters") or {}
         baudrate = self._ping_baud(device, baud)
         if not baudrate:
             return False
+        profile = self._open_profile(device, baudrate)
         try:
+            # No flow kwargs: a recheck opens like a scan probe (FR-12).
             with open_serial_idle_dtr(
                 port,
                 baudrate=baudrate,
-                parity=params.get("parity", "N"),
-                stopbits=params.get("stopbits", 1),
-                bytesize=params.get("bytesize", 8),
+                parity=profile.get("parity", "N"),
+                stopbits=profile.get("stopbits", 1),
+                bytesize=profile.get("bytesize", 8),
                 timeout=2,
             ) as ser:
                 ok, _buf, _error, _match = run_sequence_step(
@@ -3947,32 +4165,33 @@ class SerialPortApp:
         found_baud = None
         found_device = None
         for device in self._canonical_devices(device_definitions):
-            params = device.get("serial_parameters") or {}
-            frame = self._serial_frame_from_params(params)
-            bauds = baud_rates_for_device(device)
+            profiles = serial_profiles(device)
             controller_id = self._scan_controller_id_text(
                 device, vendor_id, product_id
             )
             if not device_matches_ids(device, vendor_id, product_id):
-                skip_baud = bauds[0] if bauds else None
+                profile = profiles[0] if profiles else {}
                 self._log_identify_attempt(
                     device,
-                    skip_baud,
-                    frame,
+                    profile.get("baud"),
+                    self._frame_from_profile(profile),
                     controller_id,
                     skipped_vid_pid=True,
                 )
                 continue
-            for baud in bauds:
+            for profile in profiles:
+                baud = profile.get("baud")
+                frame = self._frame_from_profile(profile)
                 self._show_identifying_device(device, port, baud)
                 try:
                     try:
+                        # Scan probes use the paired data/parity/stop and no flow (FR-12).
                         with open_serial_idle_dtr(
                             port,
                             baudrate=baud,
-                            parity=params.get("parity", "N"),
-                            stopbits=params.get("stopbits", 1),
-                            bytesize=params.get("bytesize", 8),
+                            parity=profile.get("parity", "N"),
+                            stopbits=profile.get("stopbits", 1),
+                            bytesize=profile.get("bytesize", 8),
                             timeout=2,
                         ) as ser:
                             match, reply, probe_error = self._probe_match(ser, device)
@@ -4211,6 +4430,7 @@ class SerialPortApp:
         else:
             name, found_baud, found_def = outcome["result"]
             self._set_identified_device(port, found_def)
+            self._select_worked_entry(port, found_def, found_baud)
             self._note_scan_identified(found_def, name, port)
             self._store_bottom_port_status(
                 port,
@@ -4407,6 +4627,33 @@ class SerialPortApp:
                 **bottom_port_status_fields_from_device(found_def, found_baud),
             )
         self._refresh_device_ui(apply_baud=not self._held_port)
+        selected_port = None
+        if getattr(self, "settings_port_var", None) is not None:
+            try:
+                selected_port = self._selected_port()
+            except (AttributeError, TypeError, tk.TclError):
+                selected_port = None
+        if selected_port and selected_port in (self._identified_device_by_port or {}):
+            found_baud = None
+            for entry in port_data:
+                if entry[1] == selected_port:
+                    found_baud = entry[5]
+                    break
+            self._select_device_entry(
+                self._identified_device_by_port[selected_port],
+                baud=found_baud,
+            )
+        elif not selected_port and self._identified_device_by_port:
+            last_port = next(reversed(list(self._identified_device_by_port)))
+            found_baud = None
+            for entry in port_data:
+                if entry[1] == last_port:
+                    found_baud = entry[5]
+                    break
+            self._select_device_entry(
+                self._identified_device_by_port[last_port],
+                baud=found_baud,
+            )
         self.known_ports = known_ports
         self.port_data = port_data
         self.update_ports_from_data()

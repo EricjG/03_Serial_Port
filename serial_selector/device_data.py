@@ -266,6 +266,138 @@ def default_baud(device):
     return rates[0] if rates else None
 
 
+def _device_load_name(device):
+    """Manufacturer + model for a devices.json load error, or 'device'."""
+    if not isinstance(device, dict):
+        return "device"
+    manufacturer = str(device.get("manufacturer") or "").strip()
+    model = str(device.get("model") or "").strip()
+    return " ".join(part for part in (manufacturer, model) if part) or "device"
+
+
+def _normalize_data_bits(value):
+    return _as_int(value, 8)
+
+
+def _normalize_stop_bits(stop):
+    stop_f = _as_float(stop, 1.0)
+    if stop_f is None:
+        stop_f = 1.0
+    if float(stop_f) == int(stop_f):
+        return int(stop_f)
+    return stop_f
+
+
+def _stored_flow(value):
+    """Keep the file's flow spelling. The UI maps aliases when it displays them."""
+    if value is None or value == "":
+        return "None"
+    return str(value)
+
+
+def _is_setting_list(value):
+    return isinstance(value, (list, tuple)) and not isinstance(value, (str, bytes))
+
+
+def _first_setting(params, keys):
+    """(json key, raw value) for the first key present, else (canonical, None)."""
+    if isinstance(params, dict):
+        for key in keys:
+            if key in params:
+                return key, params.get(key)
+    return keys[0], None
+
+
+def _indexed_setting(value, index, normalize, default):
+    """Scalar and a one-item list apply to every baud. Longer lists pair by index."""
+    if _is_setting_list(value):
+        if len(value) == 1:
+            raw = value[0]
+        elif 0 <= index < len(value):
+            raw = value[index]
+        elif value:
+            raw = value[0]
+        else:
+            raw = None
+    else:
+        raw = value
+    if raw is None or raw == "":
+        return default
+    return normalize(raw)
+
+
+def serial_profiles(device):
+    """One open-profile per baud this device is probed at.
+
+    Explicit baud_rates pair by index with data/parity/stop/flow. A scalar or
+    a one-item list is shared by every baud. An empty baud list falls back to
+    the standard rates, still sharing one settings set (scan's old behavior).
+    Flow is included for the UI and Port Status; scan probes do not apply it.
+    """
+    params = {}
+    if isinstance(device, dict) and isinstance(device.get("serial_parameters"), dict):
+        params = device["serial_parameters"]
+    explicit = params.get("baud_rates") if isinstance(params, dict) else None
+    if _is_setting_list(explicit) and explicit:
+        rates = []
+        indexes = []
+        for index, item in enumerate(explicit):
+            baud = _as_int(item)
+            if baud is None or baud <= 0:
+                continue
+            rates.append(baud)
+            indexes.append(index)
+        if not rates:
+            rates = list(baud_rates_for_device(device))
+            indexes = [0] * len(rates)
+    else:
+        rates = list(baud_rates_for_device(device))
+        indexes = [0] * len(rates)
+    _data_key, data_raw = _first_setting(params, ("data_bits", "bytesize"))
+    _parity_key, parity_raw = _first_setting(params, ("parity",))
+    _stop_key, stop_raw = _first_setting(params, ("stop_bits", "stopbits"))
+    _flow_key, flow_raw = _first_setting(params, ("flow_control", "flow"))
+    profiles = []
+    for baud, index in zip(rates, indexes):
+        profiles.append(
+            {
+                "baud": baud,
+                "bytesize": _indexed_setting(data_raw, index, _normalize_data_bits, 8),
+                "parity": _indexed_setting(parity_raw, index, _parity_code, "N"),
+                "stopbits": _indexed_setting(stop_raw, index, _normalize_stop_bits, 1),
+                "flow_control": _indexed_setting(flow_raw, index, _stored_flow, "None"),
+            }
+        )
+    return profiles
+
+
+def dropdown_baud_rates(device):
+    """Bauds shown for one device in the Device dropdown.
+
+    One entry per baud_rates item. A missing list stays a single row at the
+    default baud (scan may still walk the standard list).
+    """
+    params = {}
+    if isinstance(device, dict) and isinstance(device.get("serial_parameters"), dict):
+        params = device["serial_parameters"]
+    raw = params.get("baud_rates") if isinstance(params, dict) else None
+    rates = []
+    if _is_setting_list(raw):
+        for item in raw:
+            baud = _as_int(item)
+            if baud is None or baud <= 0 or baud in rates:
+                continue
+            rates.append(baud)
+    elif raw is not None:
+        baud = _as_int(raw)
+        if baud is not None and baud > 0:
+            rates.append(baud)
+    if rates:
+        return rates
+    fallback = default_baud(device)
+    return [fallback] if fallback else []
+
+
 def _usable_controllers(device):
     """(vid_int, pid_int_or_None) for each controllers entry that has a vid."""
     usable = []
@@ -1086,24 +1218,37 @@ def _migrate_baud_rates(params):
     return rates
 
 
-def _migrate_serial_parameters(params):
+def _migrate_serial_parameters(params, device_name="device"):
+    """Normalize serial_parameters. Returns (params, error).
+
+    data_bits, parity, stop_bits, and flow_control may each be a scalar or a
+    list. A list must have length 1 (shared by every baud) or len(baud_rates).
+    Anything else skips this device. A scalar stays a scalar so older files
+    load as they do today. A one-item list stays a list.
+    """
     params = params if isinstance(params, dict) else {}
-    stop = params.get("stop_bits", params.get("stopbits", 1))
-    stop_f = _as_float(stop, 1.0)
-    if stop_f is None:
-        stop_f = 1.0
-    if float(stop_f) == int(stop_f):
-        stop_out = int(stop_f)
-    else:
-        stop_out = stop_f
-    flow = params.get("flow_control", params.get("flow", "None")) or "None"
-    return {
-        "baud_rates": _migrate_baud_rates(params),
-        "parity": _parity_code(params.get("parity", "N")),
-        "stopbits": stop_out,
-        "bytesize": _as_int(params.get("data_bits", params.get("bytesize", 8)), 8),
-        "flow_control": str(flow),
-    }
+    rates = _migrate_baud_rates(params)
+    n = len(rates)
+    specs = (
+        ("data_bits", ("data_bits", "bytesize"), _normalize_data_bits, "bytesize"),
+        ("parity", ("parity",), _parity_code, "parity"),
+        ("stop_bits", ("stop_bits", "stopbits"), _normalize_stop_bits, "stopbits"),
+        ("flow_control", ("flow_control", "flow"), _stored_flow, "flow_control"),
+    )
+    out = {"baud_rates": rates}
+    for public_name, keys, normalize, out_key in specs:
+        present, raw = _first_setting(params, keys)
+        label = present if present in params else public_name
+        if _is_setting_list(raw):
+            if len(raw) != 1 and len(raw) != n:
+                return None, (
+                    f"{device_name}: serial_parameters.{label} has {len(raw)} values; "
+                    f"expected 1 or {n} (baud_rates)"
+                )
+            out[out_key] = [normalize(item) for item in raw]
+        else:
+            out[out_key] = normalize(raw)
+    return out, None
 
 
 def migrate_device(device):
@@ -1127,6 +1272,12 @@ def migrate_device(device):
         sequence, error = _normalize_sequence(device.get("sequence"))
         if error:
             return None, error
+    serial_parameters, serial_error = _migrate_serial_parameters(
+        device.get("serial_parameters"),
+        _device_load_name(device),
+    )
+    if serial_error:
+        return None, serial_error
     migrated = {
         "manufacturer": device.get("manufacturer") or "",
         "model": device.get("model") or "",
@@ -1134,7 +1285,7 @@ def migrate_device(device):
         "short_description": device.get("short_description") or "",
         "long_description": device.get("long_description") or "",
         "controllers": _migrate_controllers(device),
-        "serial_parameters": _migrate_serial_parameters(device.get("serial_parameters")),
+        "serial_parameters": serial_parameters,
         "sequence": sequence,
     }
     return migrated, None
