@@ -42,6 +42,7 @@ from serial_selector.device_data import (
     migrate_device,
     parse_usb_id,
     run_device_sequence,
+    run_sequence_step,
     scan_controller_ids,
     uart_ic_label,
     uart_ic_list,
@@ -133,6 +134,10 @@ PORT_OPEN_TIMEOUT = 0.15  # seconds; faster availability probe
 # so idle is HIGH. Some drivers/OSes still pulse DTR on open; the line is
 # undriven while no port is open.
 DTR_IDLE = False
+
+# Recheck of a port that is already Identified. Exact scan-log lines.
+PING_OK_LOG = "Ping: OK"
+PING_FAIL_LOG = "Ping: failed, running full sequence"
 
 
 def open_serial_idle_dtr(port, **kwargs):
@@ -2919,9 +2924,10 @@ class SerialPortApp:
         """Return (regex match or None, reply text, error or None).
 
         Runs sequence power_on, hw_init, identify, power_off (null skips).
-        Timeouts are an identify failure for this baud, not a Tk-blocking
-        wait: this method is only called from worker threads. A bad or
-        old-format device is not a match and does not raise.
+        sequence.ping is not part of this run. Timeouts are an identify
+        failure for this baud, not a Tk-blocking wait: this method is only
+        called from worker threads. A bad or old-format device is not a
+        match and does not raise.
         """
         migrated, error = migrate_device(device)
         if error or migrated is None:
@@ -3768,6 +3774,108 @@ class SerialPortApp:
             self._highlight_tree_port(target)
 
     # ---------------------------------------------------- device identify
+    def _catalog_device_same_as(self, stored, definitions):
+        """Current catalog entry with the same manufacturer and model."""
+        if not isinstance(stored, dict):
+            return None
+        manufacturer = stored.get("manufacturer") or ""
+        model = stored.get("model") or ""
+        if not manufacturer and not model:
+            return None
+        for device in self._canonical_devices(definitions):
+            if (device.get("manufacturer") or "") == manufacturer and (
+                device.get("model") or ""
+            ) == model:
+                return device
+        return None
+
+    def _device_already_on_port(self, port, vendor_id, product_id, definitions):
+        """Identified device for this port when it still matches the port IDs.
+
+        Prefers the current catalog row (so a reloaded ping block is used).
+        """
+        stored = (getattr(self, "_identified_device_by_port", None) or {}).get(port)
+        if not isinstance(stored, dict):
+            return None
+        device = self._catalog_device_same_as(stored, definitions)
+        if device is None:
+            device, error = migrate_device(stored)
+            if error or device is None:
+                return None
+        if not device_matches_ids(device, vendor_id, product_id):
+            return None
+        return device
+
+    def _ping_baud(self, device, baud):
+        """Baud the device was identified at, else the first listed baud."""
+        try:
+            if baud not in (None, ""):
+                value = int(baud)
+                if value > 0:
+                    return value
+        except (TypeError, ValueError):
+            pass
+        rates = baud_rates_for_device(device)
+        return rates[0] if rates else None
+
+    def _run_ping(self, port, device, baud):
+        """Open with the device's serial parameters and run sequence.ping only.
+
+        Same open as identify (open_serial_idle_dtr): DTR is driven to idle
+        HIGH before and after open, and is not pulsed low. Returns True when
+        the ping block passes.
+        """
+        sequence = device.get("sequence") if isinstance(device, dict) else None
+        ping = sequence.get("ping") if isinstance(sequence, dict) else None
+        if not isinstance(ping, dict):
+            return False
+        params = device.get("serial_parameters") or {}
+        baudrate = self._ping_baud(device, baud)
+        if not baudrate:
+            return False
+        try:
+            with open_serial_idle_dtr(
+                port,
+                baudrate=baudrate,
+                parity=params.get("parity", "N"),
+                stopbits=params.get("stopbits", 1),
+                bytesize=params.get("bytesize", 8),
+                timeout=2,
+            ) as ser:
+                ok, _buf, _error, _match = run_sequence_step(
+                    ser, ping, port=port, log=self._step_log, sleep=time.sleep
+                )
+            return bool(ok)
+        except (serial.SerialException, OSError, KeyError, ValueError):
+            return False
+
+    def _ping_if_already_identified(
+        self, port, vendor_id, product_id, definitions, row_status, baud
+    ):
+        """Ping an already-Identified port. Return the device when ping passes.
+
+        None means the caller should run the full sequence: the row is not
+        Identified as this device, the device has no ping, or ping failed.
+        A failed ping logs PING_FAIL_LOG. A pass logs PING_OK_LOG. No ping
+        block logs nothing.
+        """
+        if row_status != "Identified":
+            return None
+        device = self._device_already_on_port(
+            port, vendor_id, product_id, definitions
+        )
+        if device is None:
+            return None
+        sequence = device.get("sequence")
+        if not isinstance(sequence, dict):
+            return None
+        ping = sequence.get("ping")
+        if not isinstance(ping, dict):
+            return None
+        ok = self._run_ping(port, device, baud)
+        self._scan_print(PING_OK_LOG if ok else PING_FAIL_LOG)
+        return device if ok else None
+
     def identify_device(self, port, vendor_id, product_id=None):
         label, baud, _device = self._identify_device_with_defs(
             port, vendor_id, self.device_definitions, product_id
@@ -3887,6 +3995,13 @@ class SerialPortApp:
                 if status not in ("Available", "Identified"):
                     continue
                 self._log_port_header(port, vid, pid)
+                if (
+                    self._ping_if_already_identified(
+                        port, vid, pid, device_definitions, status, baud
+                    )
+                    is not None
+                ):
+                    continue
                 identified_device, found_baud, found_def = self._identify_device_with_defs(
                     port, vid, device_definitions, pid
                 )
@@ -4013,15 +4128,29 @@ class SerialPortApp:
                 if status == "In Use":
                     self._log_cont("  skipped (In Use)")
                 else:
-                    identified, found_baud, found_def = self._identify_device_with_defs(
-                        port_info.device, match_vid, device_definitions, match_pid
+                    pinged = self._ping_if_already_identified(
+                        port_info.device,
+                        match_vid,
+                        match_pid,
+                        device_definitions,
+                        row_status,
+                        existing[5] if existing else None,
                     )
-                    if identified:
+                    if pinged is not None:
                         status = "Identified"
-                        device_name = identified
-                        baud = found_baud
+                        device_name = existing[3] if existing else None
+                        baud = existing[5] if existing else None
+                        found_def = pinged
                     else:
-                        found_def = None
+                        identified, found_baud, found_def = self._identify_device_with_defs(
+                            port_info.device, match_vid, device_definitions, match_pid
+                        )
+                        if identified:
+                            status = "Identified"
+                            device_name = identified
+                            baud = found_baud
+                        else:
+                            found_def = None
                 port_data.append(
                     (
                         status,

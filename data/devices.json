@@ -40,6 +40,7 @@
           "retries": 0,
           "on_fail": "stop"
         },
+        "ping": null,
         "power_off": null
       }
     },
@@ -99,6 +100,14 @@
           "retries": 3,
           "on_fail": "stop"
         },
+        "ping": {
+          "steps": [
+            {"send": "\r", "pause_ms": 100}
+          ],
+          "pass": {"expect": "Enter Command", "timeout_ms": 200},
+          "retries": 0,
+          "on_fail": "stop"
+        },
         "power_off": null
       }
     },
@@ -142,6 +151,7 @@
           "retries": 0,
           "on_fail": "stop"
         },
+        "ping": null,
         "power_off": null
       }
     },
@@ -185,6 +195,7 @@
           "retries": 0,
           "on_fail": "stop"
         },
+        "ping": null,
         "power_off": null
       }
     }
