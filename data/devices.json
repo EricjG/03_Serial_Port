@@ -22,7 +22,7 @@
         "power_on": null,
         "hw_init": {
           "steps": [
-            {"send": "AT\r", "pause_ms": 1000}
+            {"send": "AT\r", "pause_ms": 500}
           ],
           "pass": {},
           "retries": 0,
@@ -30,7 +30,7 @@
         },
         "identify": {
           "steps": [
-            {"send": "AT+GMM\r", "pause_ms": 2000}
+            {"send": "AT+GMM\r", "pause_ms": 500}
           ],
           "pass": {
             "regex": "SIMCOM_(?P<model>SIM7080)"
@@ -90,7 +90,7 @@
         },
         "identify": {
           "steps": [
-            {"send": "I\r", "pause_ms": 1000}
+            {"send": "I\r", "pause_ms": 500}
           ],
           "pass": {
             "regex": "RevP(?P<revision>\\d+\\.\\d+)\\s+(?P<date>\\d+/\\d+/\\d+)"
@@ -133,7 +133,7 @@
         "power_on": null,
         "hw_init": {
           "steps": [
-            {"pause_ms": 1000}
+            {"pause_ms": 500}
           ],
           "pass": {},
           "retries": 0,
@@ -141,7 +141,7 @@
         },
         "identify": {
           "steps": [
-            {"send": "*idn?\r", "pause_ms": 1000}
+            {"send": "*idn?\r", "pause_ms": 500}
           ],
           "pass": {
             "regex": "(?P<manufacturer>Rohde & Schwarz), (?P<model>HMP4040), (?P<serial>\\d+), (?P<firmware>\\d+\\.\\d+)"
@@ -177,7 +177,7 @@
         "power_on": null,
         "hw_init": {
           "steps": [
-            {"send": "", "pause_ms": 1000}
+            {"send": "", "pause_ms": 500}
           ],
           "pass": {},
           "retries": 0,
@@ -185,7 +185,7 @@
         },
         "identify": {
           "steps": [
-            {"send": "", "pause_ms": 1000}
+            {"send": "", "pause_ms": 500}
           ],
           "pass": {
             "regex": ""

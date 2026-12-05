@@ -649,31 +649,31 @@ class DeviceColumnTests(unittest.TestCase):
         self.assertIsNone(sim["sequence"]["power_off"])
         self.assertEqual(
             sim["sequence"]["hw_init"]["steps"],
-            [{"send": "AT\r", "pause_ms": 1000}],
+            [{"send": "AT\r", "pause_ms": 500}],
         )
         self.assertEqual(sim["sequence"]["hw_init"]["retries"], 0)
         self.assertEqual(
             sim["sequence"]["identify"]["steps"],
-            [{"send": "AT+GMM\r", "pause_ms": 2000}],
+            [{"send": "AT+GMM\r", "pause_ms": 500}],
         )
         self.assertEqual(
             sim["sequence"]["identify"]["pass"]["regex"],
             "SIMCOM_(?P<model>SIM7080)",
         )
         hmp = by_model["HMP4040"]
-        self.assertEqual(hmp["sequence"]["hw_init"]["steps"], [{"pause_ms": 1000}])
+        self.assertEqual(hmp["sequence"]["hw_init"]["steps"], [{"pause_ms": 500}])
         self.assertEqual(
             hmp["sequence"]["identify"]["steps"],
-            [{"send": "*idn?\r", "pause_ms": 1000}],
+            [{"send": "*idn?\r", "pause_ms": 500}],
         )
         swoom = by_model["S-Woom32"]
         self.assertEqual(
             swoom["sequence"]["hw_init"]["steps"],
-            [{"send": "", "pause_ms": 1000}],
+            [{"send": "", "pause_ms": 500}],
         )
         self.assertEqual(
             swoom["sequence"]["identify"]["steps"],
-            [{"send": "", "pause_ms": 1000}],
+            [{"send": "", "pause_ms": 500}],
         )
         self.assertEqual(swoom["sequence"]["identify"]["pass"]["regex"], "")
         mb607 = by_model["MB607"]
@@ -690,7 +690,7 @@ class DeviceColumnTests(unittest.TestCase):
         self.assertEqual(mb607["sequence"]["identify"]["retries"], 0)
         self.assertEqual(
             mb607["sequence"]["identify"]["steps"],
-            [{"send": "I\r", "pause_ms": 1000}],
+            [{"send": "I\r", "pause_ms": 500}],
         )
 
     def test_ttl_level_to_pyserial_high_low(self):
