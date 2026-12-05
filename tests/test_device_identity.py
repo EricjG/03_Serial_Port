@@ -47,6 +47,8 @@ from serial_selector.device_data import STANDARD_BAUD_RATES  # noqa: E402
 from serial_selector.picker_logic import (  # noqa: E402
     DATA_BITS_CHOICES,
     DEVICE_SCAN_DONE,
+    count_in_use_ports,
+    visible_tree_rows,
     DEVICE_SCANNING,
     DEVICE_STATUS_UNIDENTIFIED,
     SCAN_SKIPPED_OPEN,
@@ -64,7 +66,13 @@ from serial_selector.picker_logic import (  # noqa: E402
     identify_attempt_message,
     port_status_size_samples,
 )
-from serial_port_app import SerialPortApp, UI_CONTROL_H, UI_PAD  # noqa: E402
+from serial_port_app import (  # noqa: E402
+    AUTO_PORT_SCAN_MS,
+    AUTO_STATUS_RECHECK_MS,
+    SerialPortApp,
+    UI_CONTROL_H,
+    UI_PAD,
+)
 
 
 def _load_definitions():
@@ -2156,6 +2164,217 @@ class InUseFilterAndHeaderButtonTests(unittest.TestCase):
         self.assertFalse(app.device_scan_var.get())
         app.retest_available_ports.assert_called_once()
         app.scan_ports.assert_not_called()
+
+
+class AutoStatusRecheckWorkerTests(unittest.TestCase):
+    """Fast auto scan rechecks Available/In Use at most every 5 seconds."""
+
+    def _row(self, status, port, device=None, baud=None):
+        return (status, port, "0x10C4:0xEA60", device, "CP210x", baud)
+
+    def _port(self, device, description="CP210x"):
+        return MagicMock(
+            device=device, vid=0x10C4, pid=0xEA60, description=description
+        )
+
+    def _app(self, rows, comports=None, *, last_ms=None, auto=True, full=False, held=None):
+        if comports is None:
+            comports = [self._port(row[1]) for row in rows]
+        by_device = {p.device: p for p in comports}
+        app = _bare_app()
+        app._log = MagicMock()
+        app._log_cont = MagicMock()
+        app.root = MagicMock()
+        app.root.after.side_effect = lambda _delay, fn: fn()
+        app.port_data = [tuple(row) for row in rows]
+        app.known_ports = {row[1] for row in rows}
+        app._held_port = held
+        app._identified_device_by_port = {}
+        app._port_bottom_status_by_port = {}
+        app._comports_by_device = MagicMock(return_value=(list(comports), by_device))
+        app.is_port_available = MagicMock(return_value=True)
+        app.update_ports_from_data = MagicMock()
+        app._refresh_settings_port_list = MagicMock()
+        app._finish_port_scan = MagicMock()
+        app._port_scan_full = full
+        app.auto_port_scan_var = _Flag(auto and not full)
+        app._last_status_recheck_ms = last_ms
+        app.device_scan_var = _Flag(False)
+        app._device_scan_after_port = False
+        app._device_scan_running = False
+        return app
+
+    def _run(self, app, now_s):
+        with patch("serial_port_app.time.monotonic", return_value=now_s):
+            app._scan_ports_worker()
+
+    def _probed(self, app):
+        return [call.args[0] for call in app.is_port_available.call_args_list]
+
+    def test_status_recheck_interval_is_five_seconds(self):
+        self.assertEqual(AUTO_STATUS_RECHECK_MS, 5000)
+        self.assertEqual(AUTO_PORT_SCAN_MS, 1000)
+        self.assertGreater(AUTO_STATUS_RECHECK_MS, AUTO_PORT_SCAN_MS)
+
+    def test_fast_scan_does_not_probe_known_ports_before_five_seconds(self):
+        row = self._row("Available", "COM3")
+        app = self._app([row], last_ms=95_001)
+        app.is_port_available.side_effect = AssertionError("probed too soon")
+        self._run(app, 100.0)
+        app.is_port_available.assert_not_called()
+        app.update_ports_from_data.assert_not_called()
+        app._finish_port_scan.assert_called()
+        self.assertEqual(app.port_data, [row])
+        self.assertEqual(app._last_status_recheck_ms, 95_001)
+        self.assertFalse(any("->" in line for line in _logged(app._log)))
+
+    def test_due_recheck_with_no_change_does_not_refresh_or_log(self):
+        available = self._row("Available", "COM3")
+        busy = self._row("In Use", "COM4")
+        app = self._app([available, busy], last_ms=95_000)
+
+        def probe(port):
+            return port == "COM3"
+
+        app.is_port_available.side_effect = probe
+        self._run(app, 100.0)
+        self.assertEqual(self._probed(app), ["COM3", "COM4"])
+        app.update_ports_from_data.assert_not_called()
+        self.assertFalse(any("->" in line for line in _logged(app._log)))
+        self.assertEqual(app.port_data, [available, busy])
+        self.assertEqual(app._last_status_recheck_ms, 100_000)
+
+    def test_status_change_updates_count_filter_and_logs_once(self):
+        rows = [
+            self._row("Available", "COM3"),
+            self._row("Identified", "COM5", device="MB607", baud=115200),
+            self._row("Open", "COM8", device="Revision 1.01", baud=115200),
+        ]
+        app = self._app(rows, last_ms=95_000, held="COM8")
+        app.is_port_available.return_value = False
+        seen = {}
+
+        def grab():
+            seen["count"] = count_in_use_ports(app.port_data)
+            seen["off"] = [row[1] for row in visible_tree_rows(app.port_data, False)]
+            seen["on"] = [
+                (row[0], row[1]) for row in visible_tree_rows(app.port_data, True)
+            ]
+
+        app.update_ports_from_data.side_effect = grab
+        self._run(app, 100.0)
+        self.assertEqual(self._probed(app), ["COM3"])
+        self.assertEqual(
+            [line for line in _logged(app._log) if "->" in line],
+            ["COM3: Available -> In Use"],
+        )
+        self.assertNotIn(f"  {SCAN_SKIPPED_OPEN}", _logged(app._log_cont))
+        self.assertEqual(seen["count"], 1)
+        self.assertEqual(seen["off"], ["COM8", "COM5"])
+        self.assertEqual(
+            seen["on"],
+            [("Open", "COM8"), ("Identified", "COM5"), ("In Use", "COM3")],
+        )
+        by_port = {row[1]: row for row in app.port_data}
+        self.assertEqual(by_port["COM3"][0], "In Use")
+        self.assertIsNone(by_port["COM3"][5])
+        self.assertEqual(by_port["COM5"][0], "Identified")
+        self.assertEqual(by_port["COM5"][3], "MB607")
+        self.assertEqual(by_port["COM5"][5], 115200)
+        self.assertEqual(by_port["COM8"][0], "Open")
+        self.assertEqual(by_port["COM8"][3], "Revision 1.01")
+
+    def test_in_use_port_becomes_available(self):
+        app = self._app([self._row("In Use", "COM4")], last_ms=0)
+        app.is_port_available.return_value = True
+        self._run(app, 5.0)
+        self.assertEqual(self._probed(app), ["COM4"])
+        self.assertEqual(app.port_data[0][0], "Available")
+        self.assertIn("COM4: In Use -> Available", _logged(app._log))
+        self.assertEqual(count_in_use_ports(app.port_data), 0)
+        shown = [row[1] for row in visible_tree_rows(app.port_data, False)]
+        self.assertIn("COM4", shown)
+        app.update_ports_from_data.assert_called_once()
+
+    def test_new_port_before_interval_does_not_recheck_known_ports(self):
+        known = self._row("Available", "COM3")
+        app = self._app(
+            [known],
+            comports=[self._port("COM3"), self._port("COM4", "FTDI")],
+            last_ms=100_000,
+        )
+
+        def probe(port):
+            if port == "COM3":
+                raise AssertionError("known port probed before interval")
+            return False
+
+        app.is_port_available.side_effect = probe
+        self._run(app, 101.0)
+        self.assertEqual(self._probed(app), ["COM4"])
+        self.assertEqual(app.port_data[0], known)
+        self.assertEqual(app.port_data[1][0], "In Use")
+        self.assertEqual(app.port_data[1][1], "COM4")
+        self.assertEqual(app._last_status_recheck_ms, 100_000)
+        app.update_ports_from_data.assert_called_once()
+        self.assertFalse(any("->" in line for line in _logged(app._log)))
+
+    def test_due_recheck_runs_when_the_port_set_also_changes(self):
+        app = self._app(
+            [self._row("Available", "COM3")],
+            comports=[self._port("COM3"), self._port("COM7")],
+            last_ms=95_000,
+        )
+        app.is_port_available.side_effect = lambda port: port != "COM3"
+        self._run(app, 100.0)
+        self.assertEqual(self._probed(app), ["COM3", "COM7"])
+        self.assertEqual(
+            {row[1]: row[0] for row in app.port_data},
+            {"COM3": "In Use", "COM7": "Available"},
+        )
+        self.assertIn("COM3: Available -> In Use", _logged(app._log))
+
+    def test_held_port_is_not_probed_on_the_fast_recheck(self):
+        row = self._row("Available", "COM3")
+        app = self._app([row], last_ms=0, held="COM3")
+        app.is_port_available.side_effect = AssertionError("held port probed")
+        self._run(app, 10.0)
+        app.is_port_available.assert_not_called()
+        app.update_ports_from_data.assert_not_called()
+        self.assertEqual(app.port_data[0], row)
+        self.assertNotIn(SCAN_SKIPPED_OPEN, " ".join(_logged(app._log_cont)))
+
+    def test_full_scan_arms_the_interval_and_still_skips_open(self):
+        rows = [
+            self._row("Open", "COM8", device="Revision 1.01", baud=115200),
+            self._row("Available", "COM3"),
+        ]
+        app = self._app(rows, last_ms=None, auto=False, full=True, held="COM8")
+        app.is_port_available.return_value = True
+        self._run(app, 50.0)
+        self.assertEqual(self._probed(app), ["COM3"])
+        logs = _logged(app._log_cont)
+        self.assertEqual(logs[0], "Port: COM8 (0x10C4/0xEA60)")
+        self.assertEqual(logs[1], f"  {SCAN_SKIPPED_OPEN}")
+        self.assertEqual(app._last_status_recheck_ms, 50_000)
+
+        app.is_port_available.reset_mock()
+        app._log_cont.reset_mock()
+        app.update_ports_from_data.reset_mock()
+        app._port_scan_full = False
+        app.auto_port_scan_var.set(True)
+        self._run(app, 51.0)
+        app.is_port_available.assert_not_called()
+        app.update_ports_from_data.assert_not_called()
+        self.assertNotIn(f"  {SCAN_SKIPPED_OPEN}", _logged(app._log_cont))
+
+        app.is_port_available.return_value = False
+        self._run(app, 55.0)
+        self.assertEqual(self._probed(app), ["COM3"])
+        statuses = {row[1]: row[0] for row in app.port_data}
+        self.assertEqual(statuses["COM8"], "Open")
+        self.assertEqual(statuses["COM3"], "In Use")
+        self.assertIn("COM3: Available -> In Use", _logged(app._log))
 
 
 if __name__ == "__main__":

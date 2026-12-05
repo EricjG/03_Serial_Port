@@ -20,6 +20,12 @@ from serial_selector.picker_logic import (
     PORT_STATUS_NO_PORTS,
     apply_device_pick,
     apply_header_button_click,
+    apply_known_port_availability,
+    auto_port_scan_plan,
+    auto_scan_should_publish,
+    known_ports_to_probe,
+    port_status_change_message,
+    status_recheck_due,
     AUTOMATED_SCANNING_LABEL,
     AUTOMATED_SCANS_OFF_LABEL,
     AUTOMATED_TITLE,
@@ -1672,6 +1678,135 @@ class Dec2SelectorRuleTests(unittest.TestCase):
         self.assertIsNone(restored_window_placement({"width": 0, "height": 10}, 913, 402, screens))
         self.assertTrue(geometry_on_any_screen(-10, 10, 100, 100, screens))
         self.assertFalse(geometry_on_any_screen(-5000, -5000, 100, 100, screens))
+
+
+def _port_row(status, port, device=None, baud=None):
+    return (status, port, "0x10C4:0xEA60", device, "CP210x", baud)
+
+
+class AutoPortStatusRecheckTests(unittest.TestCase):
+    """Auto scan probes Available/In Use on a timer, not every port-set pass."""
+
+    def test_recheck_is_due_at_the_interval_and_when_never_probed(self):
+        self.assertTrue(status_recheck_due(10_000, None, 5000))
+        self.assertFalse(status_recheck_due(14_999, 10_000, 5000))
+        self.assertTrue(status_recheck_due(15_000, 10_000, 5000))
+        self.assertTrue(status_recheck_due(20_000, 10_000, 5000))
+        self.assertFalse(status_recheck_due(9_000, 10_000, 5000))
+
+    def test_plan_keeps_the_one_second_pass_cheap(self):
+        same = dict(
+            fast=True,
+            ports_unchanged=True,
+            now_ms=10_000,
+            last_recheck_ms=8_000,
+            interval_ms=5000,
+        )
+        self.assertEqual(auto_port_scan_plan(**same), (False, True))
+        due = dict(same, now_ms=13_000)
+        self.assertEqual(auto_port_scan_plan(**due), (True, False))
+        changed = dict(same, ports_unchanged=False)
+        self.assertEqual(auto_port_scan_plan(**changed), (False, False))
+        changed_due = dict(changed, now_ms=13_000)
+        self.assertEqual(auto_port_scan_plan(**changed_due), (True, False))
+        self.assertEqual(
+            auto_port_scan_plan(
+                fast=False,
+                ports_unchanged=True,
+                now_ms=10_000,
+                last_recheck_ms=10_000,
+                interval_ms=5000,
+            ),
+            (True, False),
+        )
+        self.assertEqual(
+            auto_port_scan_plan(**dict(same, last_recheck_ms=None)),
+            (True, False),
+        )
+
+    def test_publish_only_when_the_list_or_a_status_changes(self):
+        self.assertFalse(auto_scan_should_publish(True, True, []))
+        self.assertTrue(auto_scan_should_publish(True, True, [("COM3", "Available", "In Use")]))
+        self.assertTrue(auto_scan_should_publish(True, False, []))
+        self.assertTrue(auto_scan_should_publish(False, True, []))
+
+    def test_probe_targets_skip_open_and_identified(self):
+        rows = [
+            _port_row("Available", "COM3"),
+            _port_row("In Use", "COM4"),
+            _port_row("Identified", "COM5", device="MB607", baud=115200),
+            _port_row("Open", "COM8", device="Revision 1.01", baud=115200),
+            _port_row("Available", "COM9"),
+        ]
+        self.assertEqual(known_ports_to_probe(rows), ["COM3", "COM4", "COM9"])
+        self.assertEqual(
+            known_ports_to_probe(rows, skip_ports=("COM3",)),
+            ["COM4", "COM9"],
+        )
+        self.assertEqual(known_ports_to_probe([]), [])
+
+    def test_apply_updates_only_real_status_changes(self):
+        available = _port_row("Available", "COM3")
+        busy = _port_row("In Use", "COM4")
+        identified = _port_row("Identified", "COM5", device="MB607", baud=115200)
+        opened = _port_row("Open", "COM8", device="Revision 1.01", baud=115200)
+        rows = [available, busy, identified, opened]
+        updated, changes = apply_known_port_availability(
+            rows,
+            {"COM3": False, "COM4": False, "COM5": False, "COM8": True},
+        )
+        self.assertEqual(
+            changes,
+            [("COM3", "Available", "In Use")],
+        )
+        self.assertEqual(updated[0][0], "In Use")
+        self.assertEqual(updated[0][3], None)
+        self.assertIsNone(updated[0][5])
+        self.assertIs(updated[1], busy)
+        self.assertIs(updated[2], identified)
+        self.assertEqual(updated[2][5], 115200)
+        self.assertIs(updated[3], opened)
+        self.assertEqual(
+            port_status_change_message("COM3", "Available", "In Use"),
+            "COM3: Available -> In Use",
+        )
+        flipped, changes = apply_known_port_availability(
+            [busy],
+            {"COM4": True},
+        )
+        self.assertEqual(changes, [("COM4", "In Use", "Available")])
+        self.assertEqual(flipped[0][0], "Available")
+        same, changes = apply_known_port_availability([available], {"COM3": True})
+        self.assertEqual(changes, [])
+        self.assertIs(same[0], available)
+        held, changes = apply_known_port_availability(
+            [available],
+            {"COM3": False},
+            skip_ports=("COM3",),
+        )
+        self.assertEqual(changes, [])
+        self.assertIs(held[0], available)
+
+    def test_status_change_updates_in_use_count_and_filter(self):
+        rows = [
+            _port_row("Available", "COM3"),
+            _port_row("Available", "COM4"),
+            _port_row("Identified", "COM5", device="MB607", baud=115200),
+        ]
+        self.assertEqual(count_in_use_ports(rows), 0)
+        shown = [row[1] for row in visible_tree_rows(rows, False)]
+        self.assertEqual(shown, ["COM5", "COM3", "COM4"])
+        updated, changes = apply_known_port_availability(
+            rows,
+            {"COM3": False, "COM4": True, "COM5": False},
+        )
+        self.assertEqual(changes, [("COM3", "Available", "In Use")])
+        self.assertEqual(count_in_use_ports(updated), 1)
+        hidden = [row[1] for row in visible_tree_rows(updated, False)]
+        self.assertEqual(hidden, ["COM5", "COM4"])
+        visible = [row[1] for row in visible_tree_rows(updated, True)]
+        self.assertEqual(visible, ["COM5", "COM4", "COM3"])
+        self.assertEqual(visible_tree_rows(updated, True)[-1][0], "In Use")
 
 
 if __name__ == "__main__":
