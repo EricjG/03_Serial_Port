@@ -1646,7 +1646,7 @@ def catalog_identified_labels(devices_payload, info_payload):
 
 
 def device_identity_fields(info, device, device_column=""):
-    """Select-payload device block: manufacturer, model, short_description.
+    """device_identified fields: manufacturer, model, short_description.
 
     Prefer devices_info.json, then devices.json. Returns None when no device
     was identified. device_column is ignored (kept so older callers still run).

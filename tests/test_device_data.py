@@ -177,7 +177,7 @@ class FlowControlJsonTests(unittest.TestCase):
                     parity="None",
                     flow_control=choice,
                 )
-                self.assertEqual(payload["flow_control"], flow)
+                self.assertEqual(payload["port_settings"]["flow_control"], flow)
 
             again = folder / "devices_round.json"
             again.write_text(json.dumps(loaded), encoding="utf-8")

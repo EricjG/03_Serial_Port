@@ -114,19 +114,21 @@ On start, after the first Scan Ports pass, one Scan Devices pass runs even if th
 
 Identified rows (and Open rows that still have that identified device) show manufacturer, model, and short description from `devices_info.json` when present (falling back field-by-field to `devices.json`). If `sequence.identify.append_response` is true, the formatted `device_column` is appended after that name, separated by ` - ` (for example `MUX Wiring MB607 Body Control Module - Revision 1.01`). If it is false, the response text is never shown. The bottom Device Status field uses the same string.
 
-**Select** prints JSON of the open-port specs plus the identified device, then quits. The object has only `port`, `baud`, `data_bits`, `stop_bits`, `parity`, `flow_control`, and `device`. `device` is `{manufacturer, model, short_description}` after Identify/Scan confirms a device, or `null` if none was identified. If no port is chosen, `"port"` is `null` and the window stays open. **Exit** (and the window X) still prints `{"result": null}`. Run `python serial_port_app.py` from a terminal so you can see that JSON.
+**Select** prints JSON in two groups, then quits. `port_settings` is `port`, `baud`, `data_bits`, `stop_bits`, `parity`, and `flow_control`. `device_identified` is `manufacturer`, `model`, and `short_description` after Identify/Scan confirms a device; otherwise every one of those keys is JSON `null` (not the string `"Null"`). Both groups and every key are always present. If no port is chosen, `port_settings.port` is `null` and the window stays open. **Exit** (and the window X) prints both groups with every key `null`. Run `python serial_port_app.py` from a terminal so you can see that JSON.
 
 Example after identifying a SIM7080 on COM3:
 
 ```json
 {
-  "port": "COM3",
-  "baud": 115200,
-  "data_bits": 8,
-  "stop_bits": 1,
-  "parity": "None",
-  "flow_control": "None",
-  "device": {
+  "port_settings": {
+    "port": "COM3",
+    "baud": 115200,
+    "data_bits": 8,
+    "stop_bits": 1,
+    "parity": "None",
+    "flow_control": "None"
+  },
+  "device_identified": {
     "manufacturer": "SIMCom",
     "model": "SIM7080",
     "short_description": ""
@@ -136,7 +138,7 @@ Example after identifying a SIM7080 on COM3:
 
 ## devices.json fields
 
-Each item under `"devices"` describes how to find one piece of equipment. A single `baudrate` still becomes a one-item list, and decimal VID/PID values are still accepted. The old `commands` / `response` shape is not loaded: Device Status shows that `devices.json` is invalid and the app does not crash. Do not strip `type` / `short_description` / `long_description` from this file; identify templates still use them. The Select JSON `device` block uses only `manufacturer`, `model`, and `short_description` (prefer a `devices_info.json` match, then these fields).
+Each item under `"devices"` describes how to find one piece of equipment. A single `baudrate` still becomes a one-item list, and decimal VID/PID values are still accepted. The old `commands` / `response` shape is not loaded: Device Status shows that `devices.json` is invalid and the app does not crash. Do not strip `type` / `short_description` / `long_description` from this file; identify templates still use them. The Select JSON `device_identified` block uses only `manufacturer`, `model`, and `short_description` (prefer a `devices_info.json` match, then these fields). When nothing is identified, those three keys are JSON `null`.
 
 - `manufacturer`, `model` — name. `type` is optional free text (not a fixed list).
 - `short_description`, `long_description` — notes. The Device dropdown shows one row per baud, always with the baud and the paired settings words: `MUX Wiring  MB607  460,800 Baud  (8 - None - 1 - None)` (data - parity - stop - flow, same words as the Settings field, including `xON/xOFF`). `long_description` is not in that dropdown. A second copy of the same full label gets ` (2)`.
