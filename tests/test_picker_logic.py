@@ -30,6 +30,7 @@ from serial_selector.picker_logic import (
     AUTOMATED_SCANS_OFF_LABEL,
     AUTOMATED_TITLE,
     automated_identifying_label,
+    automated_scanning_port_label,
     automated_table_is_empty,
     bottom_port_status_fields_from_device,
     bottom_port_status_fields_from_serial_settings,
@@ -1639,6 +1640,25 @@ class Dec2SelectorRuleTests(unittest.TestCase):
                 "460,800",
             ),
             "Automated  Identifying Device MUX Wiring MB607 on ttyUSB 0 at 460,800",
+        )
+
+    def test_automated_scanning_port_label_names_the_os_port(self):
+        label = automated_scanning_port_label("COM5")
+        self.assertEqual(label, "Automated   Scanning Port COM5")
+        self.assertTrue(label.startswith("Automated   Scanning Port "))
+        self.assertFalse(label.startswith("Automated    "))
+        self.assertFalse(label.startswith("Automated  Scanning"))
+        self.assertEqual(
+            label.split("Automated", 1)[1][:3],
+            AUTOMATED_SCANNING_LABEL.split("Automated", 1)[1][:3],
+        )
+        self.assertEqual(
+            automated_scanning_port_label("  COM5  "),
+            "Automated   Scanning Port COM5",
+        )
+        self.assertEqual(
+            automated_scanning_port_label("/dev/ttyUSB0"),
+            "Automated   Scanning Port /dev/ttyUSB0",
         )
 
     def test_choose_displayed_baud_keeps_then_item_then_device_then_closest(self):

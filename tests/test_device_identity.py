@@ -45,6 +45,8 @@ from serial_selector.device_data import (  # noqa: E402
 )
 from serial_selector.device_data import STANDARD_BAUD_RATES  # noqa: E402
 from serial_selector.picker_logic import (  # noqa: E402
+    AUTOMATED_SCANS_OFF_LABEL,
+    AUTOMATED_SCANNING_LABEL,
     DATA_BITS_CHOICES,
     DEVICE_SCAN_DONE,
     count_in_use_ports,
@@ -65,6 +67,8 @@ from serial_selector.picker_logic import (  # noqa: E402
     grid_ceil_px,
     identify_attempt_message,
     port_status_size_samples,
+    automated_identifying_label,
+    automated_scanning_port_label,
 )
 from serial_port_app import (  # noqa: E402
     AUTO_PORT_SCAN_MS,
@@ -2375,6 +2379,180 @@ class AutoStatusRecheckWorkerTests(unittest.TestCase):
         self.assertEqual(statuses["COM8"], "Open")
         self.assertEqual(statuses["COM3"], "In Use")
         self.assertIn("COM3: Available -> In Use", _logged(app._log))
+
+    def _watch_scanning_title(self, app):
+        app._automated_scanning = True
+        app._automated_identifying = None
+        app._automated_scanning_port = None
+        app._automated_title = MagicMock()
+        shown = []
+
+        def probe(port):
+            shown.append(app._automated_scanning_port)
+            return True
+
+        app.is_port_available.side_effect = probe
+        return shown
+
+    def _title_texts(self, app):
+        return [
+            call.kwargs.get("text")
+            for call in app._automated_title.configure.call_args_list
+        ]
+
+    def test_recheck_names_only_the_port_being_checked(self):
+        rows = [
+            self._row("Open", "COM8", device="Revision 1.01", baud=115200),
+            self._row("Identified", "COM5", device="MB607", baud=115200),
+            self._row("Available", "COM3"),
+            self._row("In Use", "COM4"),
+        ]
+        app = self._app(rows, last_ms=0, held="COM8")
+        shown = self._watch_scanning_title(app)
+        self._run(app, 10.0)
+        self.assertEqual(self._probed(app), ["COM3", "COM4"])
+        self.assertEqual(
+            shown,
+            [
+                "Automated   Scanning Port COM3",
+                "Automated   Scanning Port COM4",
+            ],
+        )
+        self.assertIsNone(app._automated_scanning_port)
+        self.assertEqual(
+            self._title_texts(app),
+            [
+                "Automated   Scanning Port COM3",
+                AUTOMATED_SCANNING_LABEL,
+                "Automated   Scanning Port COM4",
+                AUTOMATED_SCANNING_LABEL,
+            ],
+        )
+
+    def test_full_scan_and_new_port_name_the_port_being_checked(self):
+        rows = [
+            self._row("Open", "COM8", device="Revision 1.01", baud=115200),
+            self._row("Identified", "COM5", device="MB607", baud=115200),
+            self._row("Available", "COM3"),
+        ]
+        app = self._app(
+            rows,
+            comports=[
+                self._port("COM8"),
+                self._port("COM5"),
+                self._port("COM3"),
+                self._port("COM9"),
+            ],
+            last_ms=None,
+            auto=False,
+            full=True,
+            held="COM8",
+        )
+        shown = self._watch_scanning_title(app)
+        self._run(app, 50.0)
+        self.assertEqual(self._probed(app), ["COM3", "COM9"])
+        self.assertEqual(
+            shown,
+            [
+                "Automated   Scanning Port COM3",
+                "Automated   Scanning Port COM9",
+            ],
+        )
+        self.assertNotIn("COM8", " ".join(shown))
+        self.assertNotIn("COM5", " ".join(shown))
+        self.assertIsNone(app._automated_scanning_port)
+        self.assertEqual(self._title_texts(app)[-1], AUTOMATED_SCANNING_LABEL)
+
+    def test_idle_fast_pass_does_not_name_a_port(self):
+        app = self._app([self._row("Available", "COM3")], last_ms=95_001)
+        self._watch_scanning_title(app)
+        app.is_port_available.side_effect = AssertionError("probed too soon")
+        self._run(app, 100.0)
+        app.is_port_available.assert_not_called()
+        self.assertIsNone(app._automated_scanning_port)
+        app._automated_title.configure.assert_not_called()
+
+    def test_port_label_clears_when_the_check_raises(self):
+        app = self._app([self._row("Available", "COM3")], last_ms=0)
+        self._watch_scanning_title(app)
+        app.is_port_available.side_effect = RuntimeError("port open failed hard")
+        self._run(app, 10.0)
+        self.assertIsNone(app._automated_scanning_port)
+        self.assertEqual(
+            self._title_texts(app),
+            [
+                "Automated   Scanning Port COM3",
+                AUTOMATED_SCANNING_LABEL,
+            ],
+        )
+
+
+class ScanningPortLabelPriorityTests(unittest.TestCase):
+    def test_identifying_label_beats_the_port_being_checked(self):
+        app = _bare_app()
+        app._automated_scanning = True
+        app.auto_port_scan_var = _Flag(True)
+        app.device_scan_var = _Flag(False)
+        app._automated_identifying = None
+        app._automated_scanning_port = None
+        self.assertEqual(app._automated_label_text(), AUTOMATED_SCANNING_LABEL)
+
+        port_label = automated_scanning_port_label("COM5")
+        identifying = automated_identifying_label(
+            {"manufacturer": "MUX Wiring", "model": "MB607"},
+            "COM5",
+            115200,
+        )
+        app._automated_scanning_port = port_label
+        self.assertEqual(app._automated_label_text(), "Automated   Scanning Port COM5")
+        app._automated_identifying = identifying
+        self.assertEqual(
+            app._automated_label_text(),
+            "Automated  Identifying Device MUX Wiring MB607 on COM 5 at 115,200",
+        )
+        app._automated_identifying = None
+        self.assertEqual(app._automated_label_text(), port_label)
+        app._automated_scanning_port = None
+        self.assertEqual(app._automated_label_text(), AUTOMATED_SCANNING_LABEL)
+        app._automated_scanning = False
+        app.auto_port_scan_var = _Flag(False)
+        self.assertEqual(app._automated_label_text(), AUTOMATED_SCANS_OFF_LABEL)
+
+    def test_scanning_port_label_is_published_on_the_ui_thread(self):
+        app = _bare_app()
+        app._automated_scanning = True
+        app._automated_identifying = None
+        app._automated_scanning_port = None
+        app.auto_port_scan_var = _Flag(True)
+        app.device_scan_var = _Flag(False)
+        app._automated_title = MagicMock()
+        app.root = MagicMock()
+        queued = []
+        app.root.after.side_effect = lambda delay, fn: queued.append((delay, fn))
+
+        SerialPortApp._show_scanning_port(app, "COM5")
+        app._automated_title.configure.assert_not_called()
+        self.assertEqual(queued, [(0, queued[0][1])])
+        queued[0][1]()
+        app._automated_title.configure.assert_called_once_with(
+            text="Automated   Scanning Port COM5"
+        )
+
+        identifying = automated_identifying_label(
+            {"manufacturer": "MUX Wiring", "model": "MB607"},
+            "COM5",
+            9600,
+        )
+        app._automated_identifying = identifying
+        queued.clear()
+        app._automated_title.configure.reset_mock()
+        SerialPortApp._publish_automated_label(app)
+        self.assertEqual(len(queued), 1)
+        self.assertEqual(queued[0][0], 0)
+        app._automated_title.configure.assert_not_called()
+        queued[0][1]()
+        app._automated_title.configure.assert_called_once_with(text=identifying)
+        self.assertEqual(app._automated_scanning_port, "Automated   Scanning Port COM5")
 
 
 class StartupDeviceScanTests(unittest.TestCase):

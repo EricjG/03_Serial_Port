@@ -1568,6 +1568,12 @@ WINDOW_FLOOR_HEIGHT = 402
 _WINDOW_GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)([+-]\d+)([+-]\d+)$")
 
 
+def automated_scanning_port_label(port):
+    """'Automated   Scanning Port COM5' while that port's status is checked."""
+    name = "" if port is None else str(port).strip()
+    return f"Automated   Scanning Port {name}"
+
+
 def automated_identifying_label(device, port, baud):
     """'Automated  Identifying Device {Make & model} on {Port #} at {Baud rate}'."""
     name = identify_device_name(device)

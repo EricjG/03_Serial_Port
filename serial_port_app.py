@@ -72,6 +72,7 @@ from serial_selector.picker_logic import (
     known_ports_to_probe,
     port_status_change_message,
     automated_identifying_label,
+    automated_scanning_port_label,
     automated_table_is_empty,
     choose_displayed_baud,
     bottom_port_status_fields_from_device,
@@ -577,6 +578,7 @@ class SerialPortApp:
         self._ports_opened = set()
         self._automated_scanning = False
         self._automated_identifying = None
+        self._automated_scanning_port = None
         self._start_focus_done = False
 
         self._load_data_files()
@@ -2205,12 +2207,18 @@ class SerialPortApp:
         A device-only repeat does not re-list OS ports; it probes the ports
         already shown. The title still stays on the scanning sentence while
         that box is checked, then returns to it after an identify probe.
+        While a port's status is actually being checked, the title names that
+        port, then returns to the scanning sentence. An identify probe keeps
+        the identifying sentence if both apply.
         A one-shot scan uses the same sentence for the pass, then 'All Scans
         are off' when both boxes are unchecked.
         """
         identifying = getattr(self, "_automated_identifying", None)
         if identifying:
             return identifying
+        scanning_port = getattr(self, "_automated_scanning_port", None)
+        if scanning_port:
+            return scanning_port
         ports_on = self._checkbox_is_on(getattr(self, "auto_port_scan_var", None))
         devices_on = self._checkbox_is_on(getattr(self, "device_scan_var", None))
         if (
@@ -2252,6 +2260,24 @@ class SerialPortApp:
             return
         self._automated_identifying = None
         self._publish_automated_label()
+
+    def _show_scanning_port(self, port):
+        self._automated_scanning_port = automated_scanning_port_label(port)
+        self._publish_automated_label()
+
+    def _hide_scanning_port(self):
+        if not getattr(self, "_automated_scanning_port", None):
+            return
+        self._automated_scanning_port = None
+        self._publish_automated_label()
+
+    def _port_available_for_scan(self, port):
+        """Availability check. The title names this port only while it runs."""
+        self._show_scanning_port(port)
+        try:
+            return self.is_port_available(port)
+        finally:
+            self._hide_scanning_port()
 
     def _close_if_open_port_missing(self, present_ports):
         """Open port unplugged: close the handle, drop Close, keep going."""
@@ -3989,7 +4015,7 @@ class SerialPortApp:
                     if status == "Identified":
                         # Keep Identified until device scan demotes
                         continue
-                    is_accessible = self.is_port_available(port)
+                    is_accessible = self._port_available_for_scan(port)
                     updated_status = "Available" if is_accessible else "In Use"
                     port_data[index] = (
                         updated_status,
@@ -4017,7 +4043,7 @@ class SerialPortApp:
                 self._log(f"Testing new port: {port_info.device}")
                 status = (
                     "In Use"
-                    if not self.is_port_available(port_info.device)
+                    if not self._port_available_for_scan(port_info.device)
                     else "Available"
                 )
                 vendor_id = format_vid_pid(port_info.vid, port_info.pid)
@@ -4051,6 +4077,7 @@ class SerialPortApp:
             self._log(f"Port scan failed: {e}")
             self.root.after(0, self._finish_port_scan)
         finally:
+            self._hide_scanning_port()
             if header_open:
                 print(" Done", flush=True)
 
@@ -4113,7 +4140,9 @@ class SerialPortApp:
         held = getattr(self, "_held_port", None)
         skip = (held,) if held else ()
         targets = known_ports_to_probe(port_data, skip)
-        availability = {port: bool(self.is_port_available(port)) for port in targets}
+        availability = {}
+        for port in targets:
+            availability[port] = bool(self._port_available_for_scan(port))
         return apply_known_port_availability(port_data, availability, skip)
 
     def is_port_available(self, port_name):
