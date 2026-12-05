@@ -674,6 +674,91 @@ def _wait_for_regex(ser, pattern, timeout_ms, sleep=time.sleep, initial=""):
         elapsed += step
 
 
+def _read_fresh(ser, seen_stuck):
+    """One read of whatever is waiting.
+
+    A port that does not consume (in_waiting stays up and the same bytes
+    come back) is kept once. A later poll must not paste that snapshot onto
+    the buffer again, or a regex miss logs a repeated reply.
+    """
+    try:
+        waiting = int(getattr(ser, "in_waiting", 0) or 0)
+    except (TypeError, ValueError, AttributeError):
+        waiting = 0
+    chunk = read_available(ser)
+    if not chunk:
+        return ""
+    try:
+        after = int(getattr(ser, "in_waiting", 0) or 0)
+    except (TypeError, ValueError, AttributeError):
+        after = 0
+    stuck = bool(waiting) and after >= waiting
+    if stuck and chunk in seen_stuck:
+        return ""
+    if stuck:
+        seen_stuck.add(chunk)
+    return chunk
+
+
+def _poll_until_regex(ser, pattern, timeout_ms, sleep=time.sleep, initial=""):
+    """Poll until pattern matches, or timeout_ms elapses.
+
+    Same cadence as _wait_for_regex (WAIT_FOR_POLL_S). timeout_ms 0 reads
+    once and does not poll. Returns (found, buffer, match_or_None).
+    """
+    buf = "" if initial is None else str(initial)
+    try:
+        compiled = re.compile(pattern)
+    except re.error:
+        return False, buf, None
+    match = compiled.search(buf)
+    if match:
+        return True, buf, match
+    try:
+        timeout_s = max(0.0, float(timeout_ms or 0) / 1000.0)
+    except (TypeError, ValueError):
+        timeout_s = 0.0
+    seen_stuck = set()
+    if timeout_s <= 0:
+        buf += _read_fresh(ser, seen_stuck)
+        match = compiled.search(buf)
+        return match is not None, buf, match
+    elapsed = 0.0
+    while True:
+        buf += _read_fresh(ser, seen_stuck)
+        match = compiled.search(buf)
+        if match:
+            return True, buf, match
+        if elapsed >= timeout_s:
+            return False, buf, None
+        remaining = timeout_s - elapsed
+        step = WAIT_FOR_POLL_S if remaining > WAIT_FOR_POLL_S else remaining
+        if step <= 0:
+            return False, buf, None
+        sleep(step)
+        elapsed += step
+
+
+def _identify_early_regex(step):
+    """pass.regex with no pass.expect: pause_ms is a max wait, not a sleep.
+
+    Empty regex is not a judge. An expect on pass keeps the fixed pause.
+    """
+    if not isinstance(step, dict):
+        return None
+    spec = step.get("pass") if isinstance(step.get("pass"), dict) else {}
+    if spec.get("expect"):
+        return None
+    regex = spec.get("regex") or ""
+    if not regex:
+        return None
+    try:
+        re.compile(str(regex))
+    except re.error:
+        return None
+    return str(regex)
+
+
 def _run_pulse_item(ser, item, port, log, sleep):
     """DTR/RTS pulse, then optional expect. (ok, received, error).
 
@@ -705,13 +790,27 @@ def _run_pulse_item(ser, item, port, log, sleep):
     return False, received, error
 
 
-def _run_send_item(ser, item, port, log, sleep, buf):
-    """send (skipped when empty), then pause_ms, then one read, then expect."""
+def _run_send_item(ser, item, port, log, sleep, buf, early_regex=None):
+    """send (skipped when empty), then pause_ms, then one read, then expect.
+
+    early_regex is set for an identify step judged by pass.regex with no
+    expect. pause_ms is then the longest wait: poll and stop when it matches.
+    Items that use expect still sleep the full pause_ms. The log line is the
+    cap either way ("Wait {pause_ms} ms").
+    """
     if "send" in item:
         message = "" if item.get("send") is None else str(item.get("send"))
         if message:
             ser.write(message.encode())
             _log_line(log, f"{port} - Sent: {format_sent_message(message)}")
+    expect = item.get("expect") or ""
+    if early_regex and "pause_ms" in item and not expect:
+        pause_ms = max(0, _as_int(item.get("pause_ms"), 0) or 0)
+        _log_line(log, f"{port} - Wait {pause_ms} ms")
+        _found, buf, _match = _poll_until_regex(
+            ser, early_regex, pause_ms, sleep=sleep, initial=buf
+        )
+        return True, buf, None
     if "pause_ms" in item:
         pause_ms = max(0, _as_int(item.get("pause_ms"), 0) or 0)
         _log_line(log, f"{port} - Wait {pause_ms} ms")
@@ -733,11 +832,14 @@ def _run_send_item(ser, item, port, log, sleep, buf):
     return True, buf, None
 
 
-def _check_pass(ser, pass_spec, buf, port, log, sleep):
+def _check_pass(ser, pass_spec, buf, port, log, sleep, cap_regex_wait=False):
     """pass expect (substring) and/or regex, read after the last item.
 
     A failed expect is a timeout error. A regex miss is a failed step with
     error None so the caller logs the reply instead of Error.
+
+    cap_regex_wait: identify already used pause_ms as the max wait. Do not
+    add pass.timeout_ms after that.
     """
     spec = pass_spec if isinstance(pass_spec, dict) else {}
     expect = spec.get("expect") or ""
@@ -756,7 +858,9 @@ def _check_pass(ser, pass_spec, buf, port, log, sleep):
     if regex:
         # timeout 0 uses the read taken after the last item. A second read
         # would duplicate a non-consuming test double and change the logged reply.
-        if timeout_ms <= 0:
+        # Identify early-stop already waited up to pause_ms; timeout_ms is not
+        # a second wait on top of that cap.
+        if cap_regex_wait or timeout_ms <= 0:
             try:
                 match = re.search(regex, buf)
             except re.error:
@@ -775,7 +879,23 @@ def _check_pass(ser, pass_spec, buf, port, log, sleep):
     return True, buf, None, match
 
 
-def _run_step_once(ser, step, port, log, sleep):
+def _pause_caps_regex_wait(step, early_regex):
+    """True when an identify pause_ms already bounded the regex wait.
+
+    pass.timeout_ms is not a second wait after that pause. A step with no
+    pause_ms still uses timeout_ms.
+    """
+    if not early_regex or not isinstance(step, dict):
+        return False
+    for item in step.get("steps") or []:
+        if not isinstance(item, dict) or "pulse" in item:
+            continue
+        if "pause_ms" in item and not (item.get("expect") or ""):
+            return True
+    return False
+
+
+def _run_step_once(ser, step, port, log, sleep, early_regex=None):
     buf = ""
     for item in step.get("steps") or []:
         if not isinstance(item, dict):
@@ -786,13 +906,23 @@ def _run_step_once(ser, step, port, log, sleep):
             if not ok:
                 return False, buf, error, None
             continue
-        ok, buf, error = _run_send_item(ser, item, port, log, sleep, buf)
+        ok, buf, error = _run_send_item(
+            ser, item, port, log, sleep, buf, early_regex=early_regex
+        )
         if not ok:
             return False, buf, error, None
-    return _check_pass(ser, step.get("pass") or {}, buf, port, log, sleep)
+    return _check_pass(
+        ser,
+        step.get("pass") or {},
+        buf,
+        port,
+        log,
+        sleep,
+        cap_regex_wait=_pause_caps_regex_wait(step, early_regex),
+    )
 
 
-def run_sequence_step(ser, step, port="?", log=None, sleep=time.sleep):
+def run_sequence_step(ser, step, port="?", log=None, sleep=time.sleep, early_regex=None):
     """Run one sequence step, then up to `retries` extra tries of the whole step.
 
     retries is EXTRA tries, so retries 2 means up to 3 attempts.
@@ -809,7 +939,9 @@ def run_sequence_step(ser, step, port="?", log=None, sleep=time.sleep):
         extra = 0
     last = (False, "", "step failed", None)
     for _attempt in range(extra + 1):
-        last = _run_step_once(ser, step, port, log, sleep)
+        last = _run_step_once(
+            ser, step, port, log, sleep, early_regex=early_regex
+        )
         if last[0]:
             return last
     return last
@@ -819,7 +951,9 @@ def run_device_sequence(ser, device, port="?", log=None, sleep=time.sleep):
     """Run power_on, hw_init, identify, power_off. null steps are skipped.
 
     sequence.ping is not run here. A recheck of an already-Identified port
-    runs that block by itself.
+    runs that block by itself. The identify step, when judged by pass.regex
+    with no expect, treats pause_ms as a maximum wait and stops when the
+    regex matches. power_on, hw_init, ping, and power_off do not.
 
     Returns (regex_match_or_None, received, error_or_None). The match is the
     identify step's pass.regex. A regex miss has error None. See
@@ -838,8 +972,9 @@ def run_device_sequence(ser, device, port="?", log=None, sleep=time.sleep):
             continue
         if stopped and not (key == "power_off" and POWER_OFF_ALWAYS_RUNS):
             continue
+        early = _identify_early_regex(step) if key == "identify" else None
         ok, buf, error, step_match = run_sequence_step(
-            ser, step, port=port, log=log, sleep=sleep
+            ser, step, port=port, log=log, sleep=sleep, early_regex=early
         )
         if buf:
             received = buf

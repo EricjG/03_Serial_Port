@@ -537,6 +537,9 @@ class SerialPortApp:
         self._device_scan_lock = threading.Lock()
         self._device_scan_running = False
         self._device_scan_after_port = False
+        self._startup_device_scan_pending = False
+        self._pending_priority_ports = []
+        self._device_scan_enabled = False
         self._port_scan_full = False
         self._last_status_recheck_ms = None
         self._auto_port_after_id = None
@@ -3511,6 +3514,7 @@ class SerialPortApp:
         self._cancel_auto_port_scan()
         self._cancel_auto_device_scan()
         self._device_scan_after_port = False
+        self._device_scan_enabled = bool(scan_devices)
 
     def _refresh_settings_port_list(self):
         current = canonical_port_name(self.settings_port_var.get())
@@ -3572,6 +3576,8 @@ class SerialPortApp:
     # ----------------------------------------------------- scan / refresh
     def start_initial_scan(self):
         self._log("Starting initial scan...")
+        # One device scan after this first port scan, even if the box is off.
+        self._startup_device_scan_pending = True
         self.scan_ports(full=True)
         if self.auto_port_scan_var.get():
             self.start_auto_port_scan()
@@ -3660,6 +3666,7 @@ class SerialPortApp:
                     close_header()
                     self._log(port_status_change_message(port, old_status, new_status))
 
+            priority_ports = []
             for port_info in comports:
                 if port_info.device not in new_ports:
                     continue
@@ -3679,6 +3686,14 @@ class SerialPortApp:
                 port_data.append(
                     (status, port_info.device, vendor_id, None, description, None)
                 )
+                if (
+                    status == "Available"
+                    and not self._is_held_open_port(port_info.device, status)
+                    and self._device_scan_box_on()
+                ):
+                    priority_ports.append(port_info.device)
+
+            self._pending_priority_ports = priority_ports
 
             if not auto_scan_should_publish(fast, ports_unchanged, status_changes):
                 self.root.after(0, self._finish_port_scan)
@@ -3714,14 +3729,40 @@ class SerialPortApp:
         self._refresh_settings_port_list()
         self._finish_port_scan()
 
+    def _device_scan_box_on(self):
+        """Scan Devices checkbox, safe to read from the device-scan thread.
+
+        The worker must not call Tk. The main thread copies the checkbox
+        into _device_scan_enabled. A bare test app that only sets the var
+        still works.
+        """
+        if hasattr(self, "_device_scan_enabled"):
+            return bool(self._device_scan_enabled)
+        return self._checkbox_is_on(getattr(self, "device_scan_var", None))
+
     def _finish_port_scan(self):
         self._set_automated_scanning(False)
         self._port_scan_running = False
         if self._port_scan_lock.locked():
             self._port_scan_lock.release()
+        started = False
         if self._device_scan_after_port:
             self._device_scan_after_port = False
-            if self.device_scan_var.get() and not self._device_scan_running:
+            if (
+                self._checkbox_is_on(getattr(self, "device_scan_var", None))
+                and not self._device_scan_running
+            ):
+                self.scan_available_ports()
+                started = True
+        if getattr(self, "_startup_device_scan_pending", False):
+            box_on = self._checkbox_is_on(getattr(self, "device_scan_var", None))
+            # The auto loop already has this pass, or a scan it started is
+            # still running. Do not probe the same ports twice back-to-back.
+            if started or (self._device_scan_running and box_on):
+                self._startup_device_scan_pending = False
+            elif not self._device_scan_running:
+                self._startup_device_scan_pending = False
+                # One pass. Do not check the box or arm the 1 s repeat.
                 self.scan_available_ports()
 
     def _recheck_known_port_status(self, port_data):
@@ -3978,80 +4019,215 @@ class SerialPortApp:
         self._log(DEVICE_SCANNING)
         try:
             device_definitions = self.device_definitions
-            _, by_device = self._comports_by_device()
-            # port -> (device_name, baud) or None to demote
-            updates = {}
-            for status, port, vendor_id, device_name, description, baud in self.port_data:
-                p = by_device.get(port)
-                vid = p.vid if p and p.vid is not None else vendor_id
-                pid = p.pid if p and p.pid is not None else None
-                if status == "In Use":
-                    self._log_port_header(port, vid, pid)
-                    self._log_cont("  skipped (In Use)")
-                    continue
-                if self._is_held_open_port(port, status):
-                    self._log_skipped_open(port, vid, pid)
-                    continue
-                if status not in ("Available", "Identified"):
-                    continue
-                self._log_port_header(port, vid, pid)
-                if (
-                    self._ping_if_already_identified(
-                        port, vid, pid, device_definitions, status, baud
+            _listed, by_device = self._comports_by_device()
+            if not isinstance(by_device, dict):
+                by_device = {}
+            queue = self._device_scan_queue()
+            seen = {entry[1] for entry, _priority in queue}
+            index = 0
+            while index < len(queue):
+                entry, priority = queue[index]
+                index += 1
+                outcome = self._probe_listed_port(entry, by_device, device_definitions)
+                self._publish_device_probe(entry, outcome)
+                # A new port was just identified (or missed). Keep going only
+                # while Scan Devices is still on.
+                if priority and not self._device_scan_box_on():
+                    break
+                newcomers = self._discover_new_ports(seen, by_device)
+                if newcomers:
+                    queue = (
+                        queue[:index]
+                        + [(row, True) for row in newcomers]
+                        + queue[index:]
                     )
-                    is not None
-                ):
-                    continue
-                identified_device, found_baud, found_def = self._identify_device_with_defs(
-                    port, vid, device_definitions, pid
-                )
-                if identified_device:
-                    updates[port] = (identified_device, found_baud, found_def)
-                elif status == "Identified":
-                    updates[port] = None  # demote
             self._log_cont(DEVICE_SCAN_DONE)
-            self.root.after(0, lambda u=updates: self._apply_device_scan_result(u))
+            self.root.after(0, self._complete_device_scan_ui)
         except Exception as e:
             self._log_cont(f"Device scan failed: {e}")
             self.root.after(0, self._finish_device_scan)
 
-    def _apply_device_scan_result(self, updates):
-        if updates:
-            new_data = []
-            for status, port, vendor_id, device_name, description, baud in self.port_data:
-                if port not in updates:
-                    new_data.append(
-                        (status, port, vendor_id, device_name, description, baud)
-                    )
-                    continue
-                result = updates[port]
-                if result is None:
-                    # demote Identified → Available
-                    self._set_identified_device(port, None)
-                    self._store_bottom_port_status(port, PORT_STATUS_KIND_SELECTED)
-                    new_data.append(
-                        ("Available", port, vendor_id, None, description, None)
-                    )
-                else:
-                    name, found_baud, found_def = result
-                    self._set_identified_device(port, found_def)
-                    self._note_scan_identified(found_def, name, port)
-                    self._store_bottom_port_status(
-                        port,
-                        PORT_STATUS_KIND_IDENTIFIED,
-                        **bottom_port_status_fields_from_device(found_def, found_baud),
-                    )
-                    new_data.append(
-                        (
-                            "Identified",
-                            port,
-                            vendor_id,
-                            name,
-                            description,
-                            found_baud,
-                        )
-                    )
-            self.port_data = new_data
+    def _device_scan_queue(self):
+        """Ports to probe. New ports found while the box is on go first."""
+        port_data = list(self.port_data or [])
+        if not self._device_scan_box_on():
+            self._pending_priority_ports = []
+            return [(entry, False) for entry in port_data]
+        names = []
+        for name in list(getattr(self, "_pending_priority_ports", None) or []):
+            if name not in names:
+                names.append(name)
+        self._pending_priority_ports = []
+        by_name = {}
+        for entry in port_data:
+            by_name.setdefault(entry[1], entry)
+        queued = []
+        seen = set()
+        for name in names:
+            entry = by_name.get(name)
+            if entry is None:
+                continue
+            status = entry[0]
+            if status in ("In Use", "Open") or self._is_held_open_port(entry[1], status):
+                continue
+            queued.append((entry, True))
+            seen.add(name)
+        for entry in port_data:
+            if entry[1] in seen:
+                continue
+            queued.append((entry, False))
+        return queued
+
+    def _probe_listed_port(self, entry, by_device, device_definitions):
+        """Probe one row. Return an outcome for the main thread, or None."""
+        status, port, vendor_id, _device_name, _description, baud = entry
+        p = by_device.get(port) if isinstance(by_device, dict) else None
+        vid = p.vid if p and p.vid is not None else vendor_id
+        pid = p.pid if p and p.pid is not None else None
+        if status == "In Use":
+            self._log_port_header(port, vid, pid)
+            self._log_cont("  skipped (In Use)")
+            return None
+        if self._is_held_open_port(port, status):
+            self._log_skipped_open(port, vid, pid)
+            return None
+        if status not in ("Available", "Identified"):
+            return None
+        self._log_port_header(port, vid, pid)
+        if (
+            self._ping_if_already_identified(
+                port, vid, pid, device_definitions, status, baud
+            )
+            is not None
+        ):
+            return None
+        identified_device, found_baud, found_def = self._identify_device_with_defs(
+            port, vid, device_definitions, pid
+        )
+        if identified_device:
+            return {
+                "kind": "identified",
+                "result": (identified_device, found_baud, found_def),
+            }
+        if status == "Identified":
+            return {"kind": "demote"}
+        return {"kind": "miss"}
+
+    def _discover_new_ports(self, seen, by_device):
+        """Ports that showed up since this scan started.
+
+        Only while Scan Devices is on. In Use is logged and shown, not
+        identified. The app's Open port is not opened. Available ports are
+        returned so the caller probes them before the rest of the queue.
+        A new port is not Identified yet, so the probe is the full sequence.
+        """
+        if not self._device_scan_box_on():
+            return []
+        try:
+            comports, fresh = self._comports_by_device()
+        except Exception:
+            return []
+        if isinstance(fresh, dict) and isinstance(by_device, dict):
+            by_device.update(fresh)
+        found = []
+        for port_info in comports or []:
+            name = getattr(port_info, "device", None)
+            if not name or name in seen:
+                continue
+            vid = getattr(port_info, "vid", None)
+            pid = getattr(port_info, "pid", None)
+            if self._is_held_open_port(name, None):
+                self._log_skipped_open(name, vid, pid)
+                seen.add(name)
+                continue
+            try:
+                available = bool(self.is_port_available(name))
+            except Exception:
+                available = False
+            status = "Available" if available else "In Use"
+            vendor_id = format_vid_pid(vid, pid)
+            description = getattr(port_info, "description", None) or "Unknown"
+            entry = (status, name, vendor_id, None, description, None)
+            seen.add(name)
+            if status == "In Use":
+                self._log_port_header(name, vid, pid)
+                self._log_cont("  skipped (In Use)")
+                self._publish_device_probe(entry, {"kind": "add"})
+                continue
+            found.append(entry)
+        return found
+
+    def _publish_device_probe(self, entry, outcome):
+        """Queue one row update on the Tk thread. Skip a no-op miss."""
+        if not outcome:
+            return
+        if outcome.get("kind") == "miss":
+            # Existing Available row already shows the miss. A port that was
+            # not in the list still needs a row.
+            known = {row[1] for row in (self.port_data or [])}
+            if entry[1] in known:
+                return
+        self.root.after(
+            0,
+            lambda e=entry, o=dict(outcome): self._apply_one_device_scan_result(e, o),
+        )
+
+    def _remember_known_port(self, port):
+        known = set(getattr(self, "known_ports", None) or ())
+        if port:
+            known.add(port)
+        self.known_ports = known
+
+    def _apply_one_device_scan_result(self, entry, outcome):
+        """Main thread: show this port's Identified or miss result now."""
+        kind = (outcome or {}).get("kind")
+        if kind not in ("add", "identified", "demote", "miss"):
+            return
+        status, port, vendor_id, device_name, description, baud = entry
+        rows = list(self.port_data or [])
+        idx = next((i for i, row in enumerate(rows) if row[1] == port), None)
+        if kind == "add":
+            if idx is None:
+                rows.append(entry)
+                self._remember_known_port(port)
+                self.port_data = rows
+                self.update_ports_from_data()
+            return
+        if kind == "miss":
+            if idx is None:
+                rows.append(("Available", port, vendor_id, None, description, None))
+                self._remember_known_port(port)
+                self.port_data = rows
+                self.update_ports_from_data()
+            return
+        if idx is None:
+            base_port, base_vid, base_desc = port, vendor_id, description
+        else:
+            _status, base_port, base_vid, _name, base_desc, _baud = rows[idx]
+        if kind == "demote":
+            self._set_identified_device(port, None)
+            self._store_bottom_port_status(port, PORT_STATUS_KIND_SELECTED)
+            new_row = ("Available", base_port, base_vid, None, base_desc, None)
+        else:
+            name, found_baud, found_def = outcome["result"]
+            self._set_identified_device(port, found_def)
+            self._note_scan_identified(found_def, name, port)
+            self._store_bottom_port_status(
+                port,
+                PORT_STATUS_KIND_IDENTIFIED,
+                **bottom_port_status_fields_from_device(found_def, found_baud),
+            )
+            new_row = ("Identified", base_port, base_vid, name, base_desc, found_baud)
+        if idx is None:
+            rows.append(new_row)
+            self._remember_known_port(port)
+        else:
+            rows[idx] = new_row
+        self.port_data = rows
+        self.update_ports_from_data()
+        self._refresh_identified_device_message()
+
+    def _complete_device_scan_ui(self):
         self.update_ports_from_data()
         self._refresh_identified_device_message()
         self._finish_device_scan()
@@ -4060,6 +4236,13 @@ class SerialPortApp:
         self._device_scan_running = False
         if self._device_scan_lock.locked():
             self._device_scan_lock.release()
+        # Port scan finished while manual Identify held the worker. Run the
+        # startup pass now. The box being on means the auto loop owns it.
+        if not getattr(self, "_startup_device_scan_pending", False):
+            return
+        self._startup_device_scan_pending = False
+        if not self._checkbox_is_on(getattr(self, "device_scan_var", None)):
+            self.scan_available_ports()
 
     def retest_available_ports(self):
         """One-shot: refresh port availability + identify devices."""
@@ -4236,6 +4419,8 @@ class SerialPortApp:
 
     def _finish_retest_scan(self):
         self._device_scan_after_port = False
+        # Retest already identified devices. Do not run the startup pass too.
+        self._startup_device_scan_pending = False
         self._finish_port_scan()
         self._finish_device_scan()
 
@@ -4260,6 +4445,7 @@ class SerialPortApp:
     def toggle_device_scan(self):
         if self._suppress_auto_toggle:
             return
+        self._device_scan_enabled = self._checkbox_is_on(self.device_scan_var)
         self._log(f"'Scan Devices' checkbox toggled: {self.device_scan_var.get()}")
         if self.device_scan_var.get():
             self.start_device_scan()

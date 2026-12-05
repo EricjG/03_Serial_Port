@@ -931,14 +931,14 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
         self.assertEqual(FakeSerial.instances, [])
 
     def test_identify_sleeps_pause_ms(self):
+        """hw_init still sleeps its pause. Identify stops when the regex hits."""
         FakeSerial.response = b"SIMCOM_SIM7080"
         app = _bare_app()
         with patch("serial_port_app.serial.Serial", FakeSerial), patch(
             "serial_port_app.time.sleep"
         ) as slept:
             app._identify_device_with_defs("COM5", "1027", _load_definitions())
-        slept.assert_any_call(1.0)
-        slept.assert_any_call(2.0)
+        self.assertEqual([call.args[0] for call in slept.call_args_list], [0.5])
 
     def test_open_failure_logs_error_then_tries_next_baud(self):
         FakeSerial.fail_baudrates = (460800,)
@@ -2375,6 +2375,317 @@ class AutoStatusRecheckWorkerTests(unittest.TestCase):
         self.assertEqual(statuses["COM8"], "Open")
         self.assertEqual(statuses["COM3"], "In Use")
         self.assertIn("COM3: Available -> In Use", _logged(app._log))
+
+
+class StartupDeviceScanTests(unittest.TestCase):
+    """One device scan after the first port scan, even if the box is off."""
+
+    def _app(self):
+        app = _bare_app()
+        app._log = MagicMock()
+        app.root = MagicMock()
+        app._set_automated_scanning = MagicMock()
+        app._port_scan_lock = MagicMock()
+        app._port_scan_lock.locked.return_value = True
+        app._port_scan_running = True
+        app._device_scan_running = False
+        app._device_scan_after_port = False
+        app._startup_device_scan_pending = True
+        app.device_scan_var = _Flag(False)
+        app.auto_port_scan_var = _Flag(True)
+        app.scan_available_ports = MagicMock()
+        app.start_device_scan = MagicMock()
+        app._auto_device_after_id = None
+        return app
+
+    def test_first_port_scan_runs_one_device_scan_without_the_box(self):
+        app = self._app()
+        SerialPortApp._finish_port_scan(app)
+        app.scan_available_ports.assert_called_once_with()
+        self.assertFalse(app.device_scan_var.get())
+        app.start_device_scan.assert_not_called()
+        app.root.after.assert_not_called()
+        self.assertIsNone(app._auto_device_after_id)
+        self.assertFalse(app._startup_device_scan_pending)
+        SerialPortApp._finish_port_scan(app)
+        app.scan_available_ports.assert_called_once_with()
+
+    def test_box_already_on_does_not_scan_twice(self):
+        app = self._app()
+        app.device_scan_var = _Flag(True)
+        app._device_scan_enabled = True
+        app._device_scan_after_port = True
+        SerialPortApp._finish_port_scan(app)
+        app.scan_available_ports.assert_called_once_with()
+        self.assertFalse(app._startup_device_scan_pending)
+        self.assertFalse(app._device_scan_after_port)
+
+    def test_running_auto_scan_consumes_the_one_shot(self):
+        app = self._app()
+        app.device_scan_var = _Flag(True)
+        app._device_scan_enabled = True
+        app._device_scan_running = True
+        SerialPortApp._finish_port_scan(app)
+        app.scan_available_ports.assert_not_called()
+        self.assertFalse(app._startup_device_scan_pending)
+
+    def test_manual_identify_in_progress_keeps_the_one_shot_for_later(self):
+        app = self._app()
+        app._device_scan_running = True
+        SerialPortApp._finish_port_scan(app)
+        app.scan_available_ports.assert_not_called()
+        self.assertTrue(app._startup_device_scan_pending)
+        app._device_scan_lock = MagicMock()
+        app._device_scan_lock.locked.return_value = False
+        SerialPortApp._finish_device_scan(app)
+        app.scan_available_ports.assert_called_once_with()
+        self.assertFalse(app.device_scan_var.get())
+        self.assertFalse(app._startup_device_scan_pending)
+
+    def test_start_initial_scan_arms_the_one_shot(self):
+        app = _bare_app()
+        app._log = MagicMock()
+        app._startup_device_scan_pending = False
+        app.scan_ports = MagicMock()
+        app.auto_port_scan_var = _Flag(False)
+        SerialPortApp.start_initial_scan(app)
+        self.assertTrue(app._startup_device_scan_pending)
+        app.scan_ports.assert_called_once_with(full=True)
+
+    def test_retest_does_not_also_run_the_startup_scan(self):
+        app = _bare_app()
+        app._startup_device_scan_pending = True
+        app._device_scan_after_port = True
+        app._finish_port_scan = MagicMock()
+        app._finish_device_scan = MagicMock()
+        SerialPortApp._finish_retest_scan(app)
+        self.assertFalse(app._startup_device_scan_pending)
+        self.assertFalse(app._device_scan_after_port)
+        app._finish_port_scan.assert_called_once_with()
+
+
+class NewPortIdentifyPriorityTests(unittest.TestCase):
+    """While Scan Devices is on, a new port is identified before the rest."""
+
+    def _port(self, name, description="FTDI"):
+        return MagicMock(device=name, vid=0x0403, pid=0x6001, description=description)
+
+    def _row(self, name, status="Available"):
+        return (status, name, "0x0403:0x6001", None, "FTDI", None)
+
+    def _app(self, rows, comports):
+        app = _bare_app()
+        app._log = MagicMock()
+        app._log_cont = MagicMock()
+        app.root = MagicMock()
+        app.root.after.side_effect = lambda _delay, fn, *args: fn(*args)
+        app.port_data = [tuple(row) for row in rows]
+        app.known_ports = {row[1] for row in rows}
+        app.device_definitions = {"devices": []}
+        app._identified_device_by_port = {}
+        app._port_bottom_status_by_port = {}
+        app._held_port = None
+        app._pending_priority_ports = []
+        app._device_scan_enabled = False
+        app.device_scan_var = _Flag(False)
+        app.update_ports_from_data = MagicMock()
+        app._refresh_identified_device_message = MagicMock()
+        app._show_bottom_port_status = MagicMock()
+        app._release_serial = MagicMock()
+        app._device_scan_running = True
+        app._device_scan_lock = MagicMock()
+        app._device_scan_lock.locked.return_value = False
+        by_device = {port.device: port for port in comports}
+        app._comports_by_device = MagicMock(return_value=(list(comports), by_device))
+        app.is_port_available = MagicMock(return_value=True)
+        return app
+
+    def test_new_port_is_probed_before_ports_still_waiting(self):
+        p3, p4, p9 = self._port("COM3"), self._port("COM4"), self._port("COM9", "new")
+        calls = {"n": 0}
+
+        def comports():
+            calls["n"] += 1
+            ports = [p3, p4, p9] if calls["n"] > 1 else [p3, p4]
+            return ports, {port.device: port for port in ports}
+
+        app = self._app([self._row("COM3"), self._row("COM4")], [p3, p4])
+        app._comports_by_device = MagicMock(side_effect=comports)
+        app._device_scan_enabled = True
+        app.device_scan_var = _Flag(True)
+        order = []
+        pinged = []
+
+        def ping(port, _vid, _pid, _defs, status, _baud):
+            pinged.append((port, status))
+            return None
+
+        def identify(port, *_args, **_kwargs):
+            order.append(port)
+            return ("Box", 9600, {"manufacturer": "X", "model": "Y"})
+
+        app._ping_if_already_identified = ping
+        app._identify_device_with_defs = identify
+        app._scan_devices_worker()
+        self.assertEqual(order, ["COM3", "COM9", "COM4"])
+        self.assertIn(("COM9", "Available"), pinged)
+        added = next(row for row in app.port_data if row[1] == "COM9")
+        self.assertEqual(added[0], "Identified")
+        self.assertEqual(added[3], "Box")
+        app._release_serial.assert_not_called()
+
+    def test_result_is_shown_before_the_next_port_is_probed(self):
+        p3, p4 = self._port("COM3"), self._port("COM4")
+        app = self._app(
+            [
+                ("Identified", "COM3", "0x0403:0x6001", "Old", "FTDI", 9600),
+                self._row("COM4"),
+            ],
+            [p3, p4],
+        )
+        seen = {}
+
+        def identify(port, *_args, **_kwargs):
+            if port == "COM4":
+                seen["com3"] = app.port_data[0][0]
+            return None, None, None
+
+        app._identify_device_with_defs = identify
+        app._scan_devices_worker()
+        self.assertEqual(seen["com3"], "Available")
+        self.assertEqual(app.port_data[0][0], "Available")
+        self.assertIsNone(app.port_data[0][3])
+
+    def test_checkbox_off_does_not_pull_a_new_port_ahead(self):
+        p3, p4, p9 = self._port("COM3"), self._port("COM4"), self._port("COM9")
+        calls = {"n": 0}
+
+        def comports():
+            calls["n"] += 1
+            ports = [p3, p4, p9] if calls["n"] > 1 else [p3, p4]
+            return ports, {port.device: port for port in ports}
+
+        app = self._app([self._row("COM3"), self._row("COM4")], [p3, p4])
+        app._comports_by_device = MagicMock(side_effect=comports)
+        order = []
+        app._identify_device_with_defs = (
+            lambda port, *_a, **_k: order.append(port) or (None, None, None)
+        )
+        app._scan_devices_worker()
+        self.assertEqual(order, ["COM3", "COM4"])
+        self.assertEqual(calls["n"], 1)
+        app.is_port_available.assert_not_called()
+
+    def test_new_in_use_port_is_not_identified(self):
+        p3, p9 = self._port("COM3"), self._port("COM9")
+        calls = {"n": 0}
+
+        def comports():
+            calls["n"] += 1
+            ports = [p3, p9] if calls["n"] > 1 else [p3]
+            return ports, {port.device: port for port in ports}
+
+        app = self._app([self._row("COM3")], [p3])
+        app._comports_by_device = MagicMock(side_effect=comports)
+        app._device_scan_enabled = True
+        app.is_port_available = MagicMock(return_value=False)
+        order = []
+        app._identify_device_with_defs = (
+            lambda port, *_a, **_k: order.append(port) or (None, None, None)
+        )
+        app._scan_devices_worker()
+        self.assertEqual(order, ["COM3"])
+        self.assertEqual(app.port_data[-1][0], "In Use")
+        self.assertEqual(app.port_data[-1][1], "COM9")
+        self.assertIn("  skipped (In Use)", _logged(app._log_cont))
+
+    def test_new_open_port_is_not_opened_or_identified(self):
+        p3, p8 = self._port("COM3"), self._port("COM8")
+        calls = {"n": 0}
+
+        def comports():
+            calls["n"] += 1
+            ports = [p3, p8] if calls["n"] > 1 else [p3]
+            return ports, {port.device: port for port in ports}
+
+        app = self._app([self._row("COM3")], [p3])
+        app._comports_by_device = MagicMock(side_effect=comports)
+        app._device_scan_enabled = True
+        app._held_port = "COM8"
+
+        def available(port):
+            if port == "COM8":
+                raise AssertionError("Open port must not be probed")
+            return True
+
+        app.is_port_available = available
+        order = []
+        app._identify_device_with_defs = (
+            lambda port, *_a, **_k: order.append(port) or (None, None, None)
+        )
+        app._scan_devices_worker()
+        self.assertEqual(order, ["COM3"])
+        app._release_serial.assert_not_called()
+        self.assertIn(f"  {SCAN_SKIPPED_OPEN}", _logged(app._log_cont))
+
+    def test_unchecking_after_the_new_port_skips_the_rest(self):
+        p3, p4, p9 = self._port("COM3"), self._port("COM4"), self._port("COM9")
+        calls = {"n": 0}
+
+        def comports():
+            calls["n"] += 1
+            ports = [p3, p4, p9] if calls["n"] > 1 else [p3, p4]
+            return ports, {port.device: port for port in ports}
+
+        app = self._app([self._row("COM3"), self._row("COM4")], [p3, p4])
+        app._comports_by_device = MagicMock(side_effect=comports)
+        app._device_scan_enabled = True
+        order = []
+
+        def identify(port, *_args, **_kwargs):
+            order.append(port)
+            if port == "COM9":
+                app._device_scan_enabled = False
+            return None, None, None
+
+        app._identify_device_with_defs = identify
+        app._scan_devices_worker()
+        self.assertEqual(order, ["COM3", "COM9"])
+        missed = next(row for row in app.port_data if row[1] == "COM9")
+        self.assertEqual(missed[0], "Available")
+
+    def test_port_scan_records_a_new_port_for_the_front_of_the_queue(self):
+        p3, p9 = self._port("COM3"), self._port("COM9")
+        app = self._app([self._row("COM3")], [p3, p9])
+        app._device_scan_enabled = True
+        app._port_scan_full = True
+        app.auto_port_scan_var = _Flag(False)
+        app._port_scan_running = True
+        app.root.after = MagicMock()
+        app._scan_ports_worker()
+        self.assertEqual(app._pending_priority_ports, ["COM9"])
+
+        app._device_scan_enabled = False
+        app.device_scan_var = _Flag(False)
+        app.known_ports = {"COM3"}
+        app._scan_ports_worker()
+        self.assertEqual(app._pending_priority_ports, [])
+
+    def test_queued_new_port_is_identified_before_older_ports(self):
+        p3, p4, p9 = self._port("COM3"), self._port("COM4"), self._port("COM9")
+        app = self._app(
+            [self._row("COM3"), self._row("COM4"), self._row("COM9")],
+            [p3, p4, p9],
+        )
+        app._device_scan_enabled = True
+        app._pending_priority_ports = ["COM9"]
+        order = []
+        app._identify_device_with_defs = (
+            lambda port, *_a, **_k: order.append(port) or (None, None, None)
+        )
+        app._scan_devices_worker()
+        self.assertEqual(order, ["COM9", "COM3", "COM4"])
+        self.assertEqual(app._pending_priority_ports, [])
 
 
 if __name__ == "__main__":

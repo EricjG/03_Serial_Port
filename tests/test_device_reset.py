@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from serial_selector.device_data import (
     POWER_OFF_ALWAYS_RUNS,
+    WAIT_FOR_POLL_S,
     format_sent_message,
     load_device_file,
     matched_text,
@@ -374,8 +375,7 @@ class ResetSequenceSuccessTests(FakeSerialTests):
         self.assertIsNotNone(label)
         ser = FakeSerial.instances[0]
         self.assertEqual(ser.written, [b"AT\r", b"AT+GMM\r"])
-        slept.assert_any_call(1.0)
-        slept.assert_any_call(2.0)
+        self.assertEqual([call.args[0] for call in slept.call_args_list], [0.5])
         dtr_open = [
             event[1] for event in ser.events if event[0] == "dtr" and event[2] is True
         ]
@@ -385,9 +385,9 @@ class ResetSequenceSuccessTests(FakeSerialTests):
             _log_lines(app._log),
             [
                 "COM3 - Sent: AT CR",
-                "COM3 - Wait 1000 ms",
+                "COM3 - Wait 500 ms",
                 "COM3 - Sent: AT+GMM CR",
-                "COM3 - Wait 2000 ms",
+                "COM3 - Wait 500 ms",
             ],
         )
 
@@ -632,6 +632,232 @@ class IdleDtrStillUsedTests(FakeSerialTests):
         opens = [event for event in ser.events if event[0] == "open"]
         self.assertEqual(dtr_before[0][1], False)
         self.assertEqual(opens[0][1], False)
+
+
+def _regex_step(send, regex, pause_ms, *, timeout_ms=None, expect=None):
+    item = {"send": send, "pause_ms": pause_ms}
+    if expect is not None:
+        item["expect"] = expect
+    spec = {"regex": regex}
+    if timeout_ms is not None:
+        spec["timeout_ms"] = timeout_ms
+    return {
+        "steps": [item],
+        "pass": spec,
+        "retries": 0,
+        "on_fail": "stop",
+    }
+
+
+def _sequence_with(**steps):
+    sequence = {
+        "power_on": None,
+        "hw_init": None,
+        "identify": None,
+        "power_off": None,
+    }
+    sequence.update(steps)
+    return {"manufacturer": "X", "model": "Y", "sequence": sequence}
+
+
+class _DelayedRx:
+    """in_waiting stays up, then one payload, then the buffer is consumed."""
+
+    def __init__(self, payload, skip_reads):
+        self.payload = payload
+        self.skip_reads = skip_reads
+        self.reads = 0
+        self.in_waiting = 1
+        self.written = []
+
+    def write(self, data):
+        self.written.append(data)
+
+    def read(self, size=1):
+        del size
+        self.reads += 1
+        if self.reads <= self.skip_reads:
+            self.in_waiting = 1
+            return b""
+        self.in_waiting = 0
+        data = self.payload
+        self.payload = b""
+        return data
+
+
+class IdentifyEarlyStopTests(FakeSerialTests):
+    """Identify pass.regex (no expect): pause_ms is a max wait."""
+
+    def test_match_already_waiting_does_not_sleep_the_pause(self):
+        device = _sequence_with(
+            identify=_regex_step("AT+GMM\r", "SIMCOM_SIM7080", 500)
+        )
+        FakeSerial.response = b"SIMCOM_SIM7080"
+        ser = FakeSerial("COM3")
+        slept = []
+        logs = []
+        match, received, error = run_device_sequence(
+            ser,
+            device,
+            port="COM3",
+            log=logs.append,
+            sleep=slept.append,
+        )
+        self.assertIsNotNone(match)
+        self.assertIsNone(error)
+        self.assertIn("SIMCOM_SIM7080", received)
+        self.assertEqual(slept, [])
+        self.assertIn("COM3 - Wait 500 ms", logs)
+        self.assertEqual(ser.written, [b"AT+GMM\r"])
+
+    def test_match_mid_pause_returns_before_the_cap(self):
+        device = _sequence_with(identify=_regex_step("I\r", "HELLO", 1000))
+        ser = _DelayedRx(b"HELLO", skip_reads=2)
+        slept = []
+        match, _received, error = run_device_sequence(
+            ser, device, port="COM4", sleep=slept.append
+        )
+        self.assertIsNotNone(match)
+        self.assertIsNone(error)
+        self.assertEqual(slept, [WAIT_FOR_POLL_S, WAIT_FOR_POLL_S])
+        self.assertLess(sum(slept), 1.0)
+
+    def test_miss_waits_the_full_pause_and_keeps_one_copy_of_the_reply(self):
+        device = _sequence_with(identify=_regex_step("I\r", "HELLO", 200))
+        FakeSerial.response = b"NOPE"
+        ser = FakeSerial("COM5")
+        slept = []
+        match, received, error = run_device_sequence(
+            ser, device, port="COM5", sleep=slept.append
+        )
+        self.assertIsNone(match)
+        self.assertIsNone(error)
+        self.assertEqual(received, "NOPE")
+        self.assertAlmostEqual(sum(slept), 0.2, places=6)
+        self.assertTrue(all(step <= WAIT_FOR_POLL_S for step in slept))
+
+    def test_timeout_ms_is_not_added_after_pause_ms(self):
+        device = _sequence_with(
+            identify=_regex_step("I\r", "HELLO", 200, timeout_ms=5000)
+        )
+        FakeSerial.response = b"NOPE"
+        ser = FakeSerial("COM5")
+        slept = []
+        match, received, error = run_device_sequence(
+            ser, device, port="COM5", sleep=slept.append
+        )
+        self.assertIsNone(match)
+        self.assertIsNone(error)
+        self.assertEqual(received, "NOPE")
+        self.assertAlmostEqual(sum(slept), 0.2, places=6)
+        self.assertFalse(any(step >= 1.0 for step in slept))
+
+    def test_hw_init_regex_still_sleeps_the_full_pause(self):
+        hw = _regex_step("AT\r", "NOW", 500)
+        device = _sequence_with(hw_init=hw)
+        FakeSerial.response = b"NOW"
+        ser = FakeSerial("COM3")
+        slept = []
+        match, _received, error = run_device_sequence(
+            ser, device, port="COM3", sleep=slept.append
+        )
+        self.assertIsNone(match)
+        self.assertIsNone(error)
+        self.assertEqual(slept, [0.5])
+
+    def test_ping_step_still_sleeps_the_full_pause(self):
+        step = _regex_step("PING\r", "PONG", 100)
+        FakeSerial.response = b"PONG"
+        ser = FakeSerial("COM8")
+        slept = []
+        ok, _buf, error, match = run_sequence_step(
+            ser, step, port="COM8", sleep=slept.append
+        )
+        self.assertTrue(ok)
+        self.assertIsNone(error)
+        self.assertIsNotNone(match)
+        self.assertEqual(slept, [0.1])
+
+    def test_expect_item_on_an_identify_step_still_sleeps_the_pause(self):
+        step = _regex_step("I\r", "READY", 300, expect="READY")
+        device = _sequence_with(identify=step)
+        FakeSerial.response = b"READY"
+        ser = FakeSerial("COM8")
+        slept = []
+        match, _received, error = run_device_sequence(
+            ser, device, port="COM8", sleep=slept.append
+        )
+        self.assertIsNotNone(match)
+        self.assertIsNone(error)
+        self.assertEqual(slept, [0.3])
+
+    def test_pass_expect_does_not_early_stop(self):
+        step = {
+            "steps": [{"send": "I\r", "pause_ms": 200}],
+            "pass": {"expect": "Enter Command", "regex": "Enter", "timeout_ms": 50},
+            "retries": 0,
+            "on_fail": "stop",
+        }
+        device = _sequence_with(identify=step)
+        FakeSerial.response = b"Enter Command"
+        ser = FakeSerial("COM8")
+        slept = []
+        match, _received, error = run_device_sequence(
+            ser, device, port="COM8", sleep=slept.append
+        )
+        self.assertIsNotNone(match)
+        self.assertIsNone(error)
+        self.assertEqual(slept, [0.2])
+
+    def test_empty_regex_still_sleeps_the_pause(self):
+        step = _regex_step("", "", 400)
+        device = _sequence_with(identify=step)
+        FakeSerial.response = b"anything"
+        ser = FakeSerial("COM9")
+        slept = []
+        run_device_sequence(ser, device, port="COM9", sleep=slept.append)
+        self.assertEqual(slept, [0.4])
+
+    def test_power_off_still_runs_after_an_early_match(self):
+        device = _sequence_with(
+            identify=_regex_step("I\r", "HELLO", 500),
+            power_off={
+                "steps": [{"send": "OFF\r", "pause_ms": 0}],
+                "pass": {},
+                "retries": 0,
+                "on_fail": "stop",
+            },
+        )
+        FakeSerial.response = b"HELLO"
+        ser = FakeSerial("COM8")
+        match, _received, error = run_device_sequence(
+            ser, device, port="COM8", sleep=lambda _s: None
+        )
+        self.assertIsNotNone(match)
+        self.assertIsNone(error)
+        self.assertEqual(ser.written, [b"I\r", b"OFF\r"])
+
+    def test_later_identify_sends_still_run_after_an_early_match(self):
+        step = {
+            "steps": [
+                {"send": "A\r", "pause_ms": 500},
+                {"send": "B\r", "pause_ms": 500},
+            ],
+            "pass": {"regex": "HELLO"},
+            "retries": 0,
+            "on_fail": "stop",
+        }
+        device = _sequence_with(identify=step)
+        FakeSerial.response = b"HELLO"
+        ser = FakeSerial("COM8")
+        slept = []
+        match, _received, error = run_device_sequence(
+            ser, device, port="COM8", sleep=slept.append
+        )
+        self.assertIsNotNone(match)
+        self.assertIsNone(error)
+        self.assertEqual(ser.written, [b"A\r", b"B\r"])
+        self.assertEqual(slept, [])
 
 
 if __name__ == "__main__":
