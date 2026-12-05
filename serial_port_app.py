@@ -1,5 +1,5 @@
 
-#! Run from this folder: .\run.bat
+#! Run from the repo folder: python serial_port_app.py
 #! PowerShell venv: .\.venv\Scripts\Activate.ps1   then   python .\serial_port_app.py
 
 import tkinter as tk
