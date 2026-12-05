@@ -86,6 +86,7 @@ from serial_selector.picker_logic import (
     normalize_flow_choice,
     open_button_text,
     picker_control_state,
+    device_dropdown_label,
     picker_device_label,
     port_combo_display,
     port_combo_values,
@@ -1014,6 +1015,42 @@ class SlideOptionListTests(unittest.TestCase):
                 "115,200",
             ),
             "SIMCom  SIM7080  115,200 Baud",
+        )
+        shared = {
+            "data_bits": "8",
+            "stop_bits": "1",
+            "parity": "None",
+            "flow_control": "None",
+        }
+        self.assertEqual(
+            device_dropdown_label(mb607, "460,800", shared),
+            "MUX Wiring  MB607  460,800 Baud  (8 - None - 1 - None)",
+        )
+        self.assertEqual(
+            device_dropdown_label(
+                mb607,
+                "115,200",
+                {
+                    "data_bits": "7",
+                    "stop_bits": "2",
+                    "parity": "Even",
+                    "flow_control": "RTS/CTS",
+                },
+            ),
+            "MUX Wiring  MB607  115,200 Baud  (7 - Even - 2 - RTS/CTS)",
+        )
+        self.assertEqual(
+            device_dropdown_label(
+                mb607,
+                "9,600",
+                {
+                    "data_bits": "8",
+                    "stop_bits": "1",
+                    "parity": "None",
+                    "flow_control": "xOff/xOn",
+                },
+            ),
+            "MUX Wiring  MB607  9,600 Baud  (8 - None - 1 - xON/xOFF)",
         )
 
 

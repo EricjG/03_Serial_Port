@@ -36,6 +36,8 @@ from serial_selector.device_data import (
     is_unknown_uart_ic,
     match_uart_ic,
     migrate_device,
+    migrate_devices_info_payload,
+    serial_profiles,
     unknown_uart_ic,
     unknown_uart_ic_entry,
     migrate_payload,
@@ -970,6 +972,150 @@ class DevicesInfoFileTests(unittest.TestCase):
                 identify.get("append_response", False),
                 msg=device["model"],
             )
+
+
+class BaudSettingsPairingTests(unittest.TestCase):
+    def test_two_bauds_share_one_settings_set(self):
+        migrated, error = migrate_device(
+            {
+                "manufacturer": "MUX Wiring",
+                "model": "MB607",
+                "serial_parameters": {
+                    "baud_rates": [460800, 115200],
+                    "data_bits": 8,
+                    "parity": "None",
+                    "stop_bits": 1,
+                    "flow_control": "None",
+                },
+            }
+        )
+        self.assertIsNone(error)
+        profiles = serial_profiles(migrated)
+        self.assertEqual([item["baud"] for item in profiles], [460800, 115200])
+        self.assertEqual(profiles[0]["bytesize"], profiles[1]["bytesize"])
+        self.assertEqual(profiles[0]["parity"], "N")
+        self.assertEqual(profiles[1]["stopbits"], 1)
+        self.assertEqual(
+            ui_settings_from_device(migrated, baud=115200),
+            ui_settings_from_device(migrated, baud=460800),
+        )
+
+    def test_one_item_list_is_shared_and_two_lists_are_not_a_product(self):
+        shared, error = migrate_device(
+            {
+                "model": "Shared",
+                "serial_parameters": {
+                    "baud_rates": [460800, 115200],
+                    "data_bits": [8],
+                    "parity": ["None"],
+                    "stop_bits": [1],
+                    "flow_control": ["None"],
+                },
+            }
+        )
+        self.assertIsNone(error)
+        profiles = serial_profiles(shared)
+        self.assertEqual(len(profiles), 2)
+        self.assertEqual(profiles[0]["bytesize"], 8)
+        self.assertEqual(profiles[1]["bytesize"], 8)
+        paired, error = migrate_device(
+            {
+                "manufacturer": "MUX Wiring",
+                "model": "MB607",
+                "serial_parameters": {
+                    "baud_rates": [460800, 115200],
+                    "data_bits": [8, 7],
+                    "parity": ["None", "Even"],
+                    "stop_bits": [1, 2],
+                    "flow_control": ["None", "RTS/CTS"],
+                },
+            }
+        )
+        self.assertIsNone(error)
+        profiles = serial_profiles(paired)
+        self.assertEqual(len(profiles), 2)
+        self.assertEqual(
+            (profiles[0]["bytesize"], profiles[0]["parity"], profiles[0]["stopbits"]),
+            (8, "N", 1),
+        )
+        self.assertEqual(
+            (profiles[1]["bytesize"], profiles[1]["parity"], profiles[1]["stopbits"], profiles[1]["flow_control"]),
+            (7, "E", 2, "RTS/CTS"),
+        )
+        again, again_error = migrate_device(paired)
+        self.assertIsNone(again_error)
+        self.assertEqual(paired["serial_parameters"], again["serial_parameters"])
+
+    def test_wrong_list_length_names_the_device_and_skips_it(self):
+        migrated, error = migrate_device(
+            {
+                "manufacturer": "MUX Wiring",
+                "model": "MB607",
+                "serial_parameters": {
+                    "baud_rates": [460800, 115200],
+                    "data_bits": [8, 7, 6],
+                },
+            }
+        )
+        self.assertIsNone(migrated)
+        self.assertIn("MUX Wiring MB607", error)
+        self.assertIn("data_bits", error)
+        payload, file_error = migrate_payload(
+            {
+                "devices": [
+                    {"model": "Good", "serial_parameters": {"baud_rates": [9600], "data_bits": 8}},
+                    {
+                        "manufacturer": "MUX Wiring",
+                        "model": "MB607",
+                        "serial_parameters": {
+                            "baud_rates": [460800, 115200],
+                            "stop_bits": [1, 2, 1],
+                        },
+                    },
+                ]
+            }
+        )
+        self.assertIsNone(file_error)
+        self.assertEqual([item["model"] for item in payload["devices"]], ["Good"])
+        only, only_error = migrate_payload(
+            {
+                "devices": [
+                    {
+                        "manufacturer": "MUX Wiring",
+                        "model": "MB607",
+                        "serial_parameters": {
+                            "baud_rates": [460800, 115200],
+                            "data_bits": [8, 7, 6],
+                        },
+                    }
+                ]
+            }
+        )
+        self.assertEqual(only["devices"], [])
+        self.assertIn("MUX Wiring MB607", only_error)
+
+    def test_devices_info_lists_are_not_paired(self):
+        payload, error = migrate_devices_info_payload(
+            {
+                "devices": [
+                    {
+                        "manufacturer": "MUX Wiring",
+                        "model": "MB607",
+                        "serial_parameters": {
+                            "baud_rates": [460800, 115200],
+                            "data_bits": [8, 7, 6],
+                            "flow_control": ["None", "XON/XOFF", "RTS/CTS", "DTR/DSR", "Full"],
+                        },
+                    }
+                ]
+            }
+        )
+        self.assertIsNone(error)
+        self.assertEqual(len(payload["devices"]), 1)
+        self.assertEqual(
+            payload["devices"][0]["serial_parameters"]["data_bits"],
+            [8, 7, 6],
+        )
 
 
 if __name__ == "__main__":

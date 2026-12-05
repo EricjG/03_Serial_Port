@@ -3,6 +3,8 @@
 import re
 from itertools import product
 
+from serial_selector.device_data import serial_profiles
+
 DEFAULT_PARITY = "None"
 STATUS_AVAILABLE = "Available"
 STATUS_IN_USE = "In Use"
@@ -418,17 +420,33 @@ def identify_attempt_message(
     )
 
 
-def ui_settings_from_device(device):
-    """Port Settings values from a device's serial_parameters."""
-    params = (device or {}).get("serial_parameters") or {}
-    data = (
-        _data_bits_choice_label(params.get("data_bits", params.get("bytesize"))) or "8"
-    )
-    stop = (
-        _stop_bits_choice_label(params.get("stop_bits", params.get("stopbits"))) or "1"
-    )
-    parity = _parity_choice_label(params.get("parity")) or DEFAULT_PARITY
-    flow = normalize_flow_choice(params.get("flow_control", params.get("flow")))
+def _profile_for_baud(device, baud=None):
+    """Profile for this baud, or the first profile when baud is omitted."""
+    profiles = serial_profiles(device) if device else []
+    if baud is not None and baud != "":
+        try:
+            baud_int = int(float(baud))
+        except (TypeError, ValueError):
+            baud_int = None
+        if baud_int is not None:
+            for item in profiles:
+                if item.get("baud") == baud_int:
+                    return item
+    return profiles[0] if profiles else {}
+
+
+def ui_settings_from_device(device, baud=None):
+    """Port Settings values for a device baud.
+
+    A scalar or one-item settings list is shared. A list paired with
+    baud_rates uses the value at that baud's index. Omitted baud uses the
+    first profile.
+    """
+    profile = _profile_for_baud(device, baud)
+    data = _data_bits_choice_label(profile.get("bytesize")) or "8"
+    stop = _stop_bits_choice_label(profile.get("stopbits")) or "1"
+    parity = _parity_choice_label(profile.get("parity")) or DEFAULT_PARITY
+    flow = normalize_flow_choice(profile.get("flow_control"))
     return {
         "data_bits": data,
         "stop_bits": stop,
@@ -623,6 +641,24 @@ def picker_device_label(device, baud_text):
         baud_part = f"{baud} Baud"
         return f"{head}  {baud_part}" if head else baud_part
     return head or None
+
+
+def device_dropdown_label(device, baud_text, settings=None):
+    """One Device-dropdown row: baud plus the paired Settings words.
+
+    ``MUX Wiring  MB607  460,800 Baud  (8 - None - 1 - None)``
+    The parenthesis is format_settings_words (data - parity - stop - flow),
+    the same long form as the Settings field.
+    """
+    base = picker_device_label(device, baud_text) or "device"
+    settings = settings if isinstance(settings, dict) else {}
+    text = format_settings_words(
+        settings.get("data_bits", 8),
+        settings.get("stop_bits", 1),
+        settings.get("parity", "None"),
+        settings.get("flow_control", "None"),
+    )
+    return f"{base}  ({text})"
 
 
 def natural_port_sort_key(name):
@@ -876,14 +912,17 @@ def bottom_port_status_fields_from_serial_settings(settings=None):
 
 
 def bottom_port_status_fields_from_device(device, baud=None):
-    """Scan/Identify device serial_parameters → Port Status fields."""
-    params = (device or {}).get("serial_parameters") or {}
+    """Scan/Identify device serial_parameters → Port Status fields.
+
+    Uses the settings paired with baud. A scalar settings set is shared.
+    """
+    profile = _profile_for_baud(device, baud)
     return {
         "baud": baud,
-        "data_bits": params.get("data_bits", params.get("bytesize", 8)),
-        "parity": params.get("parity", "N"),
-        "stop_bits": params.get("stop_bits", params.get("stopbits", 1)),
-        "flow_control": params.get("flow_control", "None"),
+        "data_bits": profile.get("bytesize", 8),
+        "parity": profile.get("parity", "N"),
+        "stop_bits": profile.get("stopbits", 1),
+        "flow_control": profile.get("flow_control", "None"),
     }
 
 
@@ -1120,6 +1159,7 @@ def apply_device_pick(
 
     Manual mode (Device dropdown) leaves baud, Settings, and Port Status
     unchanged. Automatic mode may apply the device's Port Settings.
+    The Baud list is refreshed but not replaced.
     """
     new_key = device_identity_key(selected_device)
     if new_key != previous_key:

@@ -2688,5 +2688,289 @@ class NewPortIdentifyPriorityTests(unittest.TestCase):
         self.assertEqual(app._pending_priority_ports, [])
 
 
+def _mb607_params(data_bits=8, parity="None", stop_bits=1, flow="None", bauds=(460800, 115200)):
+    return {
+        "manufacturer": "MUX Wiring",
+        "model": "MB607",
+        "type": "",
+        "serial_parameters": {
+            "baud_rates": list(bauds),
+            "data_bits": data_bits,
+            "parity": parity,
+            "stop_bits": stop_bits,
+            "flow_control": flow,
+        },
+    }
+
+
+class BaudPairedDeviceDropdownTests(unittest.TestCase):
+    def test_two_bauds_and_one_settings_set_make_two_rows(self):
+        app = _bare_app()
+        app.device_definitions = {"devices": [_mb607_params()]}
+        app._rebuild_device_entries()
+        labels = [row[0] for row in app._device_entries]
+        self.assertEqual(
+            labels,
+            [
+                "MUX Wiring  MB607  460,800 Baud  (8 - None - 1 - None)",
+                "MUX Wiring  MB607  115,200 Baud  (8 - None - 1 - None)",
+            ],
+        )
+        self.assertEqual(app._device_entries[0][3], app._device_entries[1][3])
+        self.assertEqual(app._device_entries[0][2], 460800)
+        self.assertEqual(app._device_entries[1][2], 115200)
+
+    def test_two_bauds_and_two_settings_are_not_four_rows(self):
+        app = _bare_app()
+        app.device_definitions = {
+            "devices": [
+                _mb607_params(
+                    data_bits=[8, 7],
+                    parity=["None", "Even"],
+                    stop_bits=[1, 2],
+                    flow=["None", "RTS/CTS"],
+                )
+            ]
+        }
+        app._rebuild_device_entries()
+        self.assertEqual(len(app._device_entries), 2)
+        self.assertEqual(
+            app._device_entries[0][0],
+            "MUX Wiring  MB607  460,800 Baud  (8 - None - 1 - None)",
+        )
+        self.assertEqual(
+            app._device_entries[1][0],
+            "MUX Wiring  MB607  115,200 Baud  (7 - Even - 2 - RTS/CTS)",
+        )
+        self.assertEqual(app._device_entries[1][3]["data_bits"], "7")
+        self.assertEqual(app._device_entries[1][3]["parity"], "Even")
+        self.assertEqual(app._device_entries[1][3]["stop_bits"], "2")
+        self.assertEqual(app._device_entries[1][3]["flow_control"], "RTS/CTS")
+
+    def test_shipped_catalog_has_one_row_per_baud(self):
+        app = _bare_app()
+        app.device_definitions = _load_definitions()
+        app._rebuild_device_entries()
+        labels = [row[0] for row in app._device_entries]
+        self.assertEqual(len(labels), 5)
+        self.assertEqual(
+            [label for label in labels if "MB607" in label],
+            [
+                "MUX Wiring  MB607  460,800 Baud  (8 - None - 1 - None)",
+                "MUX Wiring  MB607  115,200 Baud  (8 - None - 1 - None)",
+            ],
+        )
+        self.assertIn(
+            "SIMCom  SIM7080  115,200 Baud  (8 - None - 1 - None)",
+            labels,
+        )
+
+    def test_identify_at_the_second_baud_selects_that_label(self):
+        device = _mb607_params(
+            data_bits=[8, 7],
+            parity=["None", "Even"],
+            stop_bits=[1, 2],
+            flow=["None", "RTS/CTS"],
+        )
+        app = _bare_app()
+        app.device_definitions = {"devices": [device]}
+        app._rebuild_device_entries()
+        app._suppress_device_apply = False
+        app.settings_device_var = MagicMock()
+        app._refresh_baud_dropdown = MagicMock()
+        app._set_port_row = MagicMock()
+        app._store_bottom_port_status = MagicMock()
+        app._refresh_identified_device_message = MagicMock()
+        app._finish_device_scan = MagicMock()
+        app._hold_select_matches = MagicMock()
+        app._identify_fail_count = 0
+        app._identify_fail_key = None
+        app._identified_device_by_port = {}
+        app._apply_connection_scan(
+            "COM8",
+            "Found",
+            {"baudrate": 115200, "bytesize": 7, "parity": "E", "stopbits": 2},
+            False,
+            device,
+        )
+        app.settings_device_var.set.assert_called_with(
+            "MUX Wiring  MB607  115,200 Baud  (7 - Even - 2 - RTS/CTS)"
+        )
+        app.settings_baud_var = MagicMock()
+        self.assertFalse(app.settings_baud_var.set.called)
+
+    def test_manual_pick_leaves_baud_and_settings_unchanged(self):
+        device = _mb607_params(
+            data_bits=[8, 7],
+            parity=["None", "Even"],
+            stop_bits=[1, 2],
+            flow=["None", "DTR/DSR"],
+        )
+        app = _bare_app()
+        app.device_definitions = {"devices": [device]}
+        app._rebuild_device_entries()
+        app._suppress_device_apply = False
+        app._held_port = None
+        app._identify_fail_count = 0
+        app._identify_fail_key = None
+        app._selected_device_key = None
+        app._identified_device_by_port = {}
+        app._devices_load_error = None
+        app.settings_device_var = MagicMock()
+        app.settings_device_var.get.return_value = app._device_entries[1][0]
+        app.settings_port_var = MagicMock()
+        app.settings_port_var.get.return_value = "COM8"
+        app.settings_baud_var = MagicMock()
+        app.settings_data_var = MagicMock()
+        app.settings_stop_var = MagicMock()
+        app.settings_parity_var = MagicMock()
+        app.settings_flow_var = MagicMock()
+        app._refresh_baud_dropdown = MagicMock()
+        app._refresh_identified_device_message = MagicMock()
+        app._apply_selected_device_preferences(mode=MODE_MANUAL)
+        app.settings_baud_var.set.assert_not_called()
+        app.settings_data_var.set.assert_not_called()
+        app.settings_stop_var.set.assert_not_called()
+        app.settings_parity_var.set.assert_not_called()
+        app.settings_flow_var.set.assert_not_called()
+        app._refresh_baud_dropdown.assert_called_with(device, apply_default=False)
+
+    def test_scan_opens_each_baud_with_its_settings_and_no_flow(self):
+        device = _mb607_params(
+            data_bits=[8, 7],
+            parity=["None", "Even"],
+            stop_bits=[1, 2],
+            flow=["None", "RTS/CTS"],
+        )
+        device["controllers"] = [{"vid": "0x10C4", "pid": "0xEA60"}]
+        device["sequence"] = {
+            "power_on": None,
+            "hw_init": None,
+            "identify": _identify_step("I\r", "NOPE"),
+            "power_off": None,
+        }
+        app = _bare_app()
+        app._log_cont = MagicMock()
+        FakeSerial.fail_open = False
+        FakeSerial.fail_baudrates = ()
+        FakeSerial.response = b""
+        FakeSerial.responses_by_baud = {}
+        FakeSerial.instances = []
+        with patch("serial_port_app.serial.Serial", FakeSerial), patch(
+            "serial_port_app.time.sleep"
+        ):
+            app._identify_device_with_defs(
+                "COM8", 0x10C4, {"devices": [device]}, 0xEA60
+            )
+        self.assertEqual(
+            [item.kwargs.get("baudrate") for item in FakeSerial.instances],
+            [460800, 115200],
+        )
+        first, second = FakeSerial.instances
+        self.assertEqual(first.kwargs.get("bytesize"), 8)
+        self.assertEqual(first.kwargs.get("parity"), "N")
+        self.assertEqual(first.kwargs.get("stopbits"), 1)
+        self.assertEqual(second.kwargs.get("bytesize"), 7)
+        self.assertEqual(second.kwargs.get("parity"), "E")
+        self.assertEqual(second.kwargs.get("stopbits"), 2)
+        for item in (first, second):
+            self.assertNotIn("rtscts", item.kwargs)
+            self.assertNotIn("dsrdtr", item.kwargs)
+            self.assertNotIn("xonxoff", item.kwargs)
+
+
+class _TextVar:
+    def __init__(self, value=""):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
+
+
+class RowDeviceLineTests(unittest.TestCase):
+    def _app(self):
+        device = _mb607_params(
+            data_bits=[8, 7],
+            parity=["None", "Even"],
+            stop_bits=[1, 2],
+            flow=["None", "RTS/CTS"],
+        )
+        app = _bare_app()
+        app.device_definitions = {"devices": [device]}
+        app.devices_info = {"devices": []}
+        app.serial_ports = {"serial_ports": []}
+        app._devices_load_error = None
+        app._rebuild_device_entries()
+        app._suppress_device_apply = False
+        app._identified_device_by_port = {}
+        app._port_bottom_status_by_port = {}
+        app._held_port = None
+        app.show_in_use_var = _Flag(False)
+        app.settings_port_var = _TextVar("COM 3")
+        app.settings_device_var = _TextVar(app._device_entries[0][0])
+        app.settings_baud_var = MagicMock()
+        app.settings_data_var = MagicMock()
+        app.settings_stop_var = MagicMock()
+        app.settings_parity_var = MagicMock()
+        app.settings_flow_var = MagicMock()
+        app.port_status_var = _TextVar("")
+        app.device_status_var = _TextVar("stale")
+        app.port_message_var = app.port_status_var
+        app.device_message_var = app.device_status_var
+        app.port_data = [
+            ("Available", "COM3", "0x0403:0x6001", None, "FTDI", None),
+            (
+                "Identified",
+                "COM8",
+                "0x10C4:0xEA60",
+                "Revision 1.01",
+                "CP210x",
+                115200,
+            ),
+        ]
+        app._identified_device_by_port["COM8"] = device
+        tree = MagicMock()
+        app.tree = tree
+        return app, device, tree
+
+    def test_clicking_an_identified_row_sets_device_line_and_baud_entry(self):
+        app, _device, tree = self._app()
+        tree.selection.return_value = ("COM8",)
+        app._on_tree_select()
+        self.assertEqual(
+            app.device_status_var.get(),
+            "MUX Wiring MB607",
+        )
+        self.assertNotIn("Baud", app.device_status_var.get())
+        self.assertEqual(
+            app.settings_device_var.get(),
+            "MUX Wiring  MB607  115,200 Baud  (7 - Even - 2 - RTS/CTS)",
+        )
+        app.settings_baud_var.set.assert_not_called()
+        app.settings_data_var.set.assert_not_called()
+        app.settings_parity_var.set.assert_not_called()
+        app.settings_stop_var.set.assert_not_called()
+        app.settings_flow_var.set.assert_not_called()
+
+    def test_clicking_a_port_with_no_device_says_nothing_identified(self):
+        app, _device, tree = self._app()
+        app.settings_port_var.set("COM 8")
+        app.device_status_var.set("MUX Wiring MB607")
+        tree.selection.return_value = ("COM3",)
+        app._on_tree_select()
+        self.assertEqual(app.device_status_var.get(), DEVICE_STATUS_UNIDENTIFIED)
+        self.assertEqual(app.device_status_var.get(), "Nothing Identified")
+        self.assertNotEqual(app.device_status_var.get(), "")
+        app.settings_baud_var.set.assert_not_called()
+        app.settings_data_var.set.assert_not_called()
+        self.assertEqual(
+            app.settings_device_var.get(),
+            app._device_entries[0][0],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
