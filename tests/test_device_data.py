@@ -686,8 +686,8 @@ class DeviceColumnTests(unittest.TestCase):
         self.assertEqual(pulse["timeout_ms"], 1000)
         self.assertEqual(mb607["sequence"]["hw_init"]["pass"]["expect"], "Enter Command")
         self.assertEqual(mb607["sequence"]["hw_init"]["pass"]["timeout_ms"], 1000)
-        self.assertEqual(mb607["sequence"]["hw_init"]["retries"], 3)
-        self.assertEqual(mb607["sequence"]["identify"]["retries"], 3)
+        self.assertEqual(mb607["sequence"]["hw_init"]["retries"], 0)
+        self.assertEqual(mb607["sequence"]["identify"]["retries"], 0)
         self.assertEqual(
             mb607["sequence"]["identify"]["steps"],
             [{"send": "I\r", "pause_ms": 1000}],

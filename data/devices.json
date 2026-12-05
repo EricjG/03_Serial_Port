@@ -85,7 +85,7 @@
             {"send": "\r", "pause_ms": 100}
           ],
           "pass": {"expect": "Enter Command", "timeout_ms": 1000},
-          "retries": 3,
+          "retries": 0,
           "on_fail": "stop"
         },
         "identify": {
@@ -97,7 +97,7 @@
           },
           "device_column": "Revision {revision}",
           "append_response": true,
-          "retries": 3,
+          "retries": 0,
           "on_fail": "stop"
         },
         "ping": {

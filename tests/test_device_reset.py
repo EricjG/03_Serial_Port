@@ -126,7 +126,7 @@ class ResetSchemaTests(unittest.TestCase):
         self.assertEqual(pulse["timeout_ms"], 1000)
         self.assertEqual(hw["pass"]["expect"], MB607_EXPECT)
         self.assertEqual(hw["pass"]["timeout_ms"], 1000)
-        self.assertEqual(hw["retries"], 3)
+        self.assertEqual(hw["retries"], 0)
         self.assertEqual(hw["on_fail"], "stop")
         self.assertEqual(
             hw["steps"][1:],
@@ -353,10 +353,10 @@ class ResetSequenceSuccessTests(FakeSerialTests):
         self.assertTrue(
             any("Timeout waiting for 'Enter Command'" in line for line in logs)
         )
-        # retries 3 means three extra tries of hw_init (four attempts).
+        # Shipped MB607 retries is 0, so the failed hw_init step runs once.
         self.assertEqual(
             FakeSerial.instances[0].written,
-            [b"\r", b"debug\r", b"\r"] * 4,
+            [b"\r", b"debug\r", b"\r"],
         )
 
     def test_device_without_reset_unchanged(self):
