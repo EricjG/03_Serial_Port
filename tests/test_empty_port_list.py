@@ -61,9 +61,9 @@ _PROBE = textwrap.dedent(
         )
 
     set_ports(row("Available", "COM4"), row("In Use", "COM5"))
-    if combo_values() != ["COM 4   Unknown Port"]:
+    if combo_values() != ["COM 4   desc"]:
         failures.append(
-            f"available dropdown {combo_values()!r} != ['COM 4   Unknown Port']"
+            f"available dropdown {combo_values()!r} != ['COM 4   desc']"
         )
     if app.settings_port_var.get() != "COM 4":
         failures.append(f"Port value {app.settings_port_var.get()!r} != 'COM 4'")
@@ -143,10 +143,10 @@ _PROBE = textwrap.dedent(
 
     app.show_in_use_var.set(True)
     set_ports(row("In Use", "COM5"), row("In Use", "COM7"))
-    if combo_values() != ["COM 5   Unknown Port", "COM 7   Unknown Port"]:
+    if combo_values() != ["COM 5   desc", "COM 7   desc"]:
         failures.append(
             f"filter-on dropdown {combo_values()!r} "
-            "!= ['COM 5   Unknown Port', 'COM 7   Unknown Port']"
+            "!= ['COM 5   desc', 'COM 7   desc']"
         )
     if is_disabled(app.select_button):
         failures.append("Select stayed disabled after In Use rows reappeared")

@@ -35,6 +35,7 @@ from serial_selector.device_data import (
     devices_info_list,
     format_device_column,
     identified_connected_label,
+    is_unknown_uart_ic,
     load_device_file,
     load_devices_info_file,
     load_serial_ports_file,
@@ -2630,7 +2631,13 @@ class SerialPortApp:
         vendor_id = row[2] if row and len(row) > 2 else None
         identified = row[3] if row and len(row) > 3 else None
         description = row[4] if row and len(row) > 4 else None
-        chip = uart_ic_label(match_uart_ic(self._uart_ic_list(), vendor_id))
+        # The 0x0000:0x0000 Unknown Port row is the no-match fallback, not a chip.
+        matched = match_uart_ic(self._uart_ic_list(), vendor_id)
+        chip = (
+            None
+            if (not matched or is_unknown_uart_ic(matched))
+            else uart_ic_label(matched)
+        )
         return manual_port_driver_label(
             chip, description, identified_label=identified
         )

@@ -1565,10 +1565,30 @@ class ManualPortDropdownWiringTests(unittest.TestCase):
         SerialPortApp._refresh_settings_port_list(app)
         self.assertEqual(
             store.get("values"),
-            ["COM 5   FTDI FT232R/RL/RQ", "COM 7   Unknown Port"],
+            ["COM 5   FTDI FT232R/RL/RQ", "COM 7   busy"],
         )
-        self.assertNotIn("busy", store["values"][1])
+        self.assertNotIn("Unknown Port", store["values"][1])
         self.assertNotIn("MB607", store["values"][0])
+
+    def test_no_vid_uses_description_not_unknown_port(self):
+        payload, error = load_serial_ports_file(str(ROOT / "data" / "serial_ports.json"))
+        self.assertIsNone(error)
+        app, store = self._app(
+            [
+                ("Available", "COM2", None, None, "USB-SERIAL CH340", None),
+                ("Available", "COM8", None, "Some Device", "", None),
+            ],
+            payload,
+        )
+        SerialPortApp._refresh_settings_port_list(app)
+        self.assertEqual(
+            store.get("values"),
+            ["COM 2   USB-SERIAL CH340", "COM 8"],
+        )
+        joined = " ".join(store["values"])
+        self.assertNotIn("Unknown Port", joined)
+        self.assertNotIn("Some Device", joined)
+        self.assertFalse(store["values"][1].endswith(" "))
 
     def test_no_driver_label_has_no_trailing_spaces(self):
         app, store = self._app(
