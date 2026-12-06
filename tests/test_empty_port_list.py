@@ -61,10 +61,42 @@ _PROBE = textwrap.dedent(
         )
 
     set_ports(row("Available", "COM4"), row("In Use", "COM5"))
-    if combo_values() != ["COM 4"]:
-        failures.append(f"available dropdown {combo_values()!r} != ['COM 4']")
+    if combo_values() != ["COM 4   desc"]:
+        failures.append(
+            f"available dropdown {combo_values()!r} != ['COM 4   desc']"
+        )
     if app.settings_port_var.get() != "COM 4":
         failures.append(f"Port value {app.settings_port_var.get()!r} != 'COM 4'")
+    full = combo_values()[0]
+    closed_chars = int(str(app.settings_port_combo.cget("width")).split()[0])
+    wrap_before = int(app._port_combo_wrap.cget("width") or 0)
+    app.settings_port_var.set(full)
+    root.update_idletasks()
+    if app.settings_port_var.get() != "COM 4":
+        failures.append(
+            f"closed field after pick {app.settings_port_var.get()!r} != 'COM 4'"
+        )
+    if app._selected_port() != "COM4":
+        failures.append(f"picked label resolved to {app._selected_port()!r}")
+    if app.port_status_var.get() != "COM 4":
+        failures.append(
+            f"Port Status after pick {app.port_status_var.get()!r} != 'COM 4'"
+        )
+    tip = getattr(app.settings_port_combo, "_tooltip", None)
+    if tip is None:
+        failures.append("port dropdown has no tooltip")
+    else:
+        tip.show()
+        root.update_idletasks()
+        shown = None if tip.label is None else str(tip.label.cget("text"))
+        if shown != full:
+            failures.append(f"port hover {shown!r} != {full!r}")
+        tip.hide()
+    app._widen_port_popdown()
+    if int(str(app.settings_port_combo.cget("width")).split()[0]) != closed_chars:
+        failures.append("popdown changed the closed combobox width")
+    if int(app._port_combo_wrap.cget("width") or 0) != wrap_before:
+        failures.append("popdown changed the port field width")
     if is_disabled(app.open_port_button):
         failures.append("Open stayed disabled after ports appeared")
     if is_disabled(app.select_button):
@@ -111,8 +143,11 @@ _PROBE = textwrap.dedent(
 
     app.show_in_use_var.set(True)
     set_ports(row("In Use", "COM5"), row("In Use", "COM7"))
-    if combo_values() != ["COM 5", "COM 7"]:
-        failures.append(f"filter-on dropdown {combo_values()!r} != ['COM 5', 'COM 7']")
+    if combo_values() != ["COM 5   desc", "COM 7   desc"]:
+        failures.append(
+            f"filter-on dropdown {combo_values()!r} "
+            "!= ['COM 5   desc', 'COM 7   desc']"
+        )
     if is_disabled(app.select_button):
         failures.append("Select stayed disabled after In Use rows reappeared")
     if str(app.open_port_button.cget("text")) != "In Use":

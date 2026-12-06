@@ -1376,7 +1376,7 @@ class EmptyAutomatedListAppTests(unittest.TestCase):
         app._sync_port_selection_ui = MagicMock()
         app._refresh_identified_device_message = MagicMock()
         SerialPortApp._refresh_settings_port_list(app)
-        self.assertEqual(store.get("values"), ["COM 4"])
+        self.assertEqual(store.get("values"), ["COM 4   d"])
         app.settings_port_var.set.assert_called_with("COM 4")
         self.assertNotIn("No Ports Available", store.get("values"))
 
@@ -1395,7 +1395,7 @@ class EmptyAutomatedListAppTests(unittest.TestCase):
 
         app.show_in_use_var = _Flag(True)
         SerialPortApp._refresh_settings_port_list(app)
-        self.assertEqual(store.get("values"), ["COM 5"])
+        self.assertEqual(store.get("values"), ["COM 5   d"])
         app.settings_port_var.set.assert_called_with("COM 5")
 
     def test_missing_selection_picks_the_first_visible_row(self):
@@ -1500,6 +1500,114 @@ class EmptyAutomatedListAppTests(unittest.TestCase):
         ]
         self.assertTrue(open_calls[-1].args[1])
         self.assertTrue(select_calls[-1].args[1])
+
+
+class ManualPortDropdownWiringTests(unittest.TestCase):
+    """FR-45: the Port combobox lists the driver label and still returns the OS port."""
+
+    def _app(self, rows, serial_ports, current=""):
+        app = _bare_app()
+        app.serial_ports = serial_ports
+        app.port_data = list(rows)
+        app._held_port = None
+        app.show_in_use_var = _Flag(False)
+        app.settings_port_var = MagicMock()
+        app.settings_port_var.get.return_value = current
+        app._manual_port_by_label = {}
+        app._manual_port_hover = ""
+        app._collapsing_port_field = False
+        app._sync_port_selection_ui = MagicMock()
+        app._refresh_identified_device_message = MagicMock()
+        app.port_status_var = MagicMock()
+        app.device_status_var = MagicMock()
+        combo, store = EmptyAutomatedListAppTests._combo_store(None)
+        app.settings_port_combo = combo
+        return app, store
+
+    def test_identified_port_keeps_uart_label_and_maps_back(self):
+        payload, error = load_serial_ports_file(str(ROOT / "data" / "serial_ports.json"))
+        self.assertIsNone(error)
+        app, store = self._app(
+            [
+                (
+                    "Identified",
+                    "COM5",
+                    "0x0403:0x6001",
+                    "MUX Wiring MB607",
+                    "USB Serial Port",
+                    115200,
+                ),
+                ("In Use", "COM7", None, None, "busy", None),
+            ],
+            payload,
+        )
+        SerialPortApp._refresh_settings_port_list(app)
+        self.assertEqual(store.get("values"), ["COM 5   FTDI FT232R/RL/RQ"])
+        self.assertNotIn("MB607", store["values"][0])
+        self.assertNotIn("USB Serial", store["values"][0])
+        app.settings_port_var.set.assert_called_with("COM 5")
+        self.assertEqual(
+            app._manual_port_by_label["COM 5   FTDI FT232R/RL/RQ"], "COM5"
+        )
+        app.settings_port_var.get.return_value = "COM 5   FTDI FT232R/RL/RQ"
+        self.assertEqual(SerialPortApp._selected_port(app), "COM5")
+        SerialPortApp._collapse_manual_port_field(app)
+        app.settings_port_var.set.assert_called_with("COM 5")
+        SerialPortApp._update_manual_port_hover(app, "COM5")
+        self.assertEqual(app._manual_port_hover, "COM 5   FTDI FT232R/RL/RQ")
+        self.assertEqual(
+            SerialPortApp._port_combo_tooltip_text(app),
+            "COM 5   FTDI FT232R/RL/RQ",
+        )
+
+        app.show_in_use_var = _Flag(True)
+        app.settings_port_var.get.return_value = "COM5"
+        SerialPortApp._refresh_settings_port_list(app)
+        self.assertEqual(
+            store.get("values"),
+            ["COM 5   FTDI FT232R/RL/RQ", "COM 7   busy"],
+        )
+        self.assertNotIn("Unknown Port", store["values"][1])
+        self.assertNotIn("MB607", store["values"][0])
+
+    def test_no_vid_uses_description_not_unknown_port(self):
+        payload, error = load_serial_ports_file(str(ROOT / "data" / "serial_ports.json"))
+        self.assertIsNone(error)
+        app, store = self._app(
+            [
+                ("Available", "COM2", None, None, "USB-SERIAL CH340", None),
+                ("Available", "COM8", None, "Some Device", "", None),
+            ],
+            payload,
+        )
+        SerialPortApp._refresh_settings_port_list(app)
+        self.assertEqual(
+            store.get("values"),
+            ["COM 2   USB-SERIAL CH340", "COM 8"],
+        )
+        joined = " ".join(store["values"])
+        self.assertNotIn("Unknown Port", joined)
+        self.assertNotIn("Some Device", joined)
+        self.assertFalse(store["values"][1].endswith(" "))
+
+    def test_no_driver_label_has_no_trailing_spaces(self):
+        app, store = self._app(
+            [("Available", "COM3", None, "MUX Wiring MB607", "", None)],
+            {"serial_ports": []},
+        )
+        SerialPortApp._refresh_settings_port_list(app)
+        self.assertEqual(store.get("values"), ["COM 3"])
+        self.assertFalse(store["values"][0].endswith(" "))
+        self.assertNotIn("   ", store["values"][0])
+        self.assertNotIn("MB607", store["values"][0])
+        SerialPortApp._update_manual_port_hover(app, "COM3")
+        self.assertEqual(app._manual_port_hover, "")
+        from serial_selector.tooltips import TOOLTIPS
+
+        self.assertEqual(
+            SerialPortApp._port_combo_tooltip_text(app),
+            TOOLTIPS["port_dropdown"],
+        )
 
 
 def _standard_baud_labels():

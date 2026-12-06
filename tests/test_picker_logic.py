@@ -70,6 +70,14 @@ from serial_selector.picker_logic import (
     format_baud_label,
     geometry_on_any_screen,
     format_port_display,
+    manual_port_driver_label,
+    manual_port_dropdown_label,
+    manual_port_dropdown_values,
+    manual_port_entry_port,
+    manual_port_label_map,
+    MANUAL_PORT_DRIVER_GAP,
+    popdown_list_char_width,
+    POPDOWN_LIST_EXTRA_PX,
     format_settings_text,
     format_settings_words,
     format_flow_words,
@@ -1528,6 +1536,150 @@ class HandoffPayloadTests(unittest.TestCase):
                 payload["device_identified"],
                 self._NULL_DEVICE,
             )
+
+
+class ManualPortLabelTests(unittest.TestCase):
+    def test_label_is_port_three_spaces_and_driver(self):
+        self.assertEqual(MANUAL_PORT_DRIVER_GAP, "   ")
+        self.assertEqual(len(MANUAL_PORT_DRIVER_GAP), 3)
+        self.assertEqual(
+            manual_port_driver_label("FTDI FT232R", "USB Serial Port"),
+            "FTDI FT232R",
+        )
+        self.assertEqual(
+            manual_port_dropdown_label("COM5", "FTDI FT232R"),
+            "COM 5   FTDI FT232R",
+        )
+        self.assertEqual(
+            manual_port_dropdown_label("/dev/ttyUSB0", "FTDI FT232R"),
+            "ttyUSB 0   FTDI FT232R",
+        )
+        self.assertEqual(
+            manual_port_driver_label(None, "USB-SERIAL CH340"),
+            "USB-SERIAL CH340",
+        )
+        self.assertEqual(
+            manual_port_dropdown_label("COM9", "  USB-SERIAL CH340  "),
+            "COM 9   USB-SERIAL CH340",
+        )
+
+    def test_no_driver_label_is_just_the_port(self):
+        self.assertEqual(manual_port_driver_label(None, None), "")
+        self.assertEqual(manual_port_driver_label("", "   "), "")
+        self.assertEqual(manual_port_driver_label(None, ""), "")
+        for port in ("COM5", "/dev/ttyUSB0", "COM10"):
+            label = manual_port_dropdown_label(
+                port, manual_port_driver_label(None, None)
+            )
+            self.assertEqual(label, format_port_display(port))
+            self.assertFalse(label.endswith(" "))
+            self.assertNotIn(MANUAL_PORT_DRIVER_GAP, label)
+        self.assertEqual(manual_port_dropdown_label("COM5", "   "), "COM 5")
+
+    def test_identified_port_keeps_the_driver_label(self):
+        device = "MUX Wiring MB607"
+        driver = manual_port_driver_label(
+            "FTDI FT232R",
+            "USB Serial Port",
+            identified_label=device,
+        )
+        self.assertEqual(driver, "FTDI FT232R")
+        entry = manual_port_dropdown_label("COM5", driver)
+        self.assertEqual(entry, "COM 5   FTDI FT232R")
+        self.assertNotIn(device, entry)
+        self.assertEqual(
+            manual_port_driver_label(None, "CH340", identified_label=device),
+            "CH340",
+        )
+        self.assertEqual(
+            manual_port_driver_label(None, None, identified_label=device),
+            "",
+        )
+        self.assertEqual(
+            manual_port_dropdown_label("COM5", ""),
+            "COM 5",
+        )
+
+    def test_full_label_maps_back_to_the_os_port(self):
+        entries = (
+            ("COM5", "FTDI FT232R"),
+            ("/dev/ttyUSB0", "Silicon Labs CP210x"),
+            ("COM3", ""),
+        )
+        mapping = manual_port_label_map(entries)
+        cases = {
+            "COM 5   FTDI FT232R": "COM5",
+            "COM 5": "COM5",
+            "COM5": "COM5",
+            "ttyUSB 0   Silicon Labs CP210x": "/dev/ttyUSB0",
+            "ttyUSB 0": "/dev/ttyUSB0",
+            "/dev/ttyUSB0": "/dev/ttyUSB0",
+            "COM 3": "COM3",
+            "COM3": "COM3",
+        }
+        for text, port in cases.items():
+            resolved = canonical_port_name(manual_port_entry_port(text, mapping))
+            self.assertEqual(resolved, port, msg=text)
+        self.assertEqual(
+            canonical_port_name(
+                manual_port_entry_port("COM 5   FTDI FT232R", None)
+            ),
+            "COM5",
+        )
+        self.assertEqual(
+            canonical_port_name(
+                manual_port_entry_port("ttyUSB 0   FTDI FT232R", None)
+            ),
+            "/dev/ttyUSB0",
+        )
+        self.assertEqual(
+            canonical_port_name(manual_port_entry_port("COM 10", mapping)),
+            "COM10",
+        )
+        self.assertNotIn("COM 3   ", mapping)
+        self.assertTrue(all(not key.endswith(" ") for key in mapping))
+        self.assertEqual(mapping["COM 3"], "COM3")
+
+    def test_labels_do_not_change_which_ports_are_listed(self):
+        rows = (
+            ("Available", "COM4"),
+            ("In Use", "COM5"),
+            ("Identified", "COM10"),
+        )
+        visible = visible_tree_rows(rows, include_in_use=False)
+        ports = dropdown_ports(
+            [(row[0], row[1]) for row in rows], include_in_use=False
+        )
+        values = port_combo_values(visible, ports)
+        self.assertEqual(values, ("COM4", "COM10"))
+        labels = manual_port_dropdown_values(
+            values,
+            {"COM4": "", "COM10": "FTDI FT232R", "COM5": "should not appear"},
+        )
+        self.assertEqual(labels, ("COM 4", "COM 10   FTDI FT232R"))
+        self.assertEqual(
+            format_port_display(port_combo_display(values, "COM10")),
+            "COM 10",
+        )
+        shown = visible_tree_rows(rows, include_in_use=True)
+        with_in_use = port_combo_values(
+            shown,
+            dropdown_ports(
+                [(row[0], row[1]) for row in rows], include_in_use=True
+            ),
+        )
+        self.assertEqual(with_in_use, ("COM4", "COM5", "COM10"))
+
+    def test_popdown_width_fits_the_label_without_shrinking_the_field(self):
+        closed = 12
+        short = popdown_list_char_width(40, 7, closed, extra_px=POPDOWN_LIST_EXTRA_PX)
+        self.assertGreaterEqual(short, closed)
+        long = popdown_list_char_width(400, 7, closed, extra_px=24)
+        self.assertGreater(long, closed)
+        self.assertGreaterEqual(long * 7, 400 + 24)
+        self.assertEqual(popdown_list_char_width(0, 0, 8, extra_px=0), 8)
+        self.assertGreaterEqual(popdown_list_char_width(10, 7, 20), 20)
+        self.assertEqual(POPDOWN_LIST_EXTRA_PX, 24)
 
 
 class EmptyAutomatedListTests(unittest.TestCase):
