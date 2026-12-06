@@ -88,6 +88,14 @@ from serial_selector.picker_logic import (
     exit_handoff_payload,
     format_baud_label,
     format_port_display,
+    manual_port_driver_label,
+    manual_port_dropdown_label,
+    manual_port_dropdown_values,
+    manual_port_entry_port,
+    manual_port_label_map,
+    MANUAL_PORT_DRIVER_GAP,
+    popdown_list_char_width,
+    POPDOWN_LIST_EXTRA_PX,
     format_serial_frame,
     format_settings_words,
     parse_baud,
@@ -121,7 +129,7 @@ from serial_selector.picker_logic import (
     unique_device_labels,
     visible_tree_rows,
 )
-from serial_selector.tooltips import POPUP_FIELD_TOOLTIPS, bind_tooltip
+from serial_selector.tooltips import POPUP_FIELD_TOOLTIPS, TOOLTIPS, bind_tooltip
 
 SELECTOR_SETTINGS_JSON = "selector_settings.json"
 
@@ -580,6 +588,9 @@ class SerialPortApp:
         self._automated_identifying = None
         self._automated_scanning_port = None
         self._start_focus_done = False
+        self._manual_port_by_label = {}
+        self._manual_port_hover = ""
+        self._collapsing_port_field = False
 
         self._load_data_files()
         self._rebuild_device_entries()
@@ -939,6 +950,11 @@ class SerialPortApp:
             self._bind_tip(key, getattr(self, attr))
         for key, attr in self._CAPTION_TOOLTIP_WIDGETS:
             self._bind_tip(key, getattr(self, attr, None), primary=False)
+        combo = getattr(self, "settings_port_combo", None)
+        tip = getattr(combo, "_tooltip", None) if combo is not None else None
+        if tip is not None:
+            # Closed field shows the port; hover shows the full driver label.
+            tip.text = self._port_combo_tooltip_text
 
     def _build_status_tree(self, parent):
         """Automated box: title + check-buttons, then column titles and the port list."""
@@ -1377,6 +1393,8 @@ class SerialPortApp:
             selectcolor=UI_BOTTOM,
             highlightthickness=0,
             bd=0,
+            padx=0,
+            pady=0,
         )
         try:
             cb.update_idletasks()
@@ -1390,9 +1408,11 @@ class SerialPortApp:
             gap_px,
             avg_char,
         )
+        # A few pixels less slack than before, so the header buttons sit
+        # slightly narrower without clipping the label.
         inner_w = max(
-            width_chars * avg_char + 8,
-            checkbox_px + btn_font.measure(measure_text) + 16,
+            width_chars * avg_char + 2,
+            checkbox_px + btn_font.measure(measure_text) + 10,
         )
         btn = tk.Button(
             wrap,
@@ -1423,9 +1443,11 @@ class SerialPortApp:
             try:
                 wrap.update_idletasks()
                 btn.update_idletasks()
-                y = max(0, (int(btn.winfo_height()) - int(cb.winfo_reqheight())) // 2)
+                # The indicator sits about 2px below the button text when the
+                # widget is centered. Shift it up so the box lines up.
+                y = (int(btn.winfo_height()) - int(cb.winfo_reqheight())) // 2 - 2
             except tk.TclError:
-                y = 1
+                y = 0
             cb.place(in_=btn, x=4, y=y, anchor="nw")
             # Created before the Button, so lift it or Tk draws it underneath.
             cb.lift(btn)
@@ -1524,11 +1546,15 @@ class SerialPortApp:
         )
         port_wrap.pack(fill=tk.X)
         self._port_combo_wrap = port_wrap
+        try:
+            self.settings_port_combo.configure(postcommand=self._widen_port_popdown)
+        except tk.TclError:
+            pass
         self.settings_port_combo.bind(
-            "<<ComboboxSelected>>", lambda _e: self._sync_port_selection_ui()
+            "<<ComboboxSelected>>", lambda _e: self._on_settings_port_var_write()
         )
         self.settings_port_var.trace_add(
-            "write", lambda *_a: self._sync_port_selection_ui()
+            "write", lambda *_a: self._on_settings_port_var_write()
         )
 
         baud_col = tk.Frame(box1, bg=white)
@@ -2587,10 +2613,110 @@ class SerialPortApp:
             field.configure(text=text)
 
     def _selected_port(self):
-        port = canonical_port_name(self.settings_port_var.get())
+        bare = manual_port_entry_port(
+            self.settings_port_var.get(),
+            getattr(self, "_manual_port_by_label", None),
+        )
+        port = canonical_port_name(bare)
         if port in ("", "* All *", NO_PORTS_LABEL):
             return None
         return port
+
+    def _manual_driver_for(self, port):
+        """UART chip label, else the port description. Not the identified device."""
+        row = None
+        if port and hasattr(self, "port_data"):
+            row = self._port_row(port)
+        vendor_id = row[2] if row and len(row) > 2 else None
+        identified = row[3] if row and len(row) > 3 else None
+        description = row[4] if row and len(row) > 4 else None
+        chip = uart_ic_label(match_uart_ic(self._uart_ic_list(), vendor_id))
+        return manual_port_driver_label(
+            chip, description, identified_label=identified
+        )
+
+    def _on_settings_port_var_write(self, *_args):
+        if getattr(self, "_collapsing_port_field", False):
+            return
+        self._collapse_manual_port_field()
+        self._sync_port_selection_ui()
+
+    def _collapse_manual_port_field(self):
+        """Closed field shows the port name. The list keeps the driver label."""
+        var = getattr(self, "settings_port_var", None)
+        if var is None:
+            return
+        try:
+            text = var.get()
+        except (AttributeError, tk.TclError):
+            return
+        text = "" if text is None else str(text)
+        if not text or MANUAL_PORT_DRIVER_GAP not in text:
+            return
+        mapping = getattr(self, "_manual_port_by_label", None) or {}
+        port = mapping.get(text)
+        if not port:
+            head = manual_port_entry_port(text, None)
+            candidate = canonical_port_name(head)
+            if candidate and candidate in set(mapping.values()):
+                port = candidate
+        if not port:
+            return
+        closed = format_port_display(port)
+        if not closed or text == closed or text == port:
+            return
+        self._collapsing_port_field = True
+        try:
+            var.set(closed)
+        finally:
+            self._collapsing_port_field = False
+
+    def _update_manual_port_hover(self, port):
+        hover = ""
+        if port and hasattr(self, "port_data") and self._port_row(port) is not None:
+            full = manual_port_dropdown_label(port, self._manual_driver_for(port))
+            if full and full != format_port_display(port):
+                hover = full
+        self._manual_port_hover = hover
+
+    def _port_combo_tooltip_text(self):
+        hover = getattr(self, "_manual_port_hover", "") or ""
+        if hover:
+            return hover
+        return TOOLTIPS["port_dropdown"]
+
+    def _widen_port_popdown(self):
+        """Widen the open list to the longest entry. Leave the closed field alone."""
+        combo = getattr(self, "settings_port_combo", None)
+        if combo is None:
+            return
+        try:
+            raw = combo.cget("values")
+        except tk.TclError:
+            return
+        if isinstance(raw, str):
+            try:
+                raw = combo.tk.splitlist(raw) if raw else ()
+            except tk.TclError:
+                raw = ()
+        texts = [str(item) for item in raw or () if str(item)]
+        if not texts:
+            return
+        font = self._widget_font(combo)
+        longest = max(font.measure(text) for text in texts)
+        avg = max(font.measure("0"), 1)
+        try:
+            closed = int(str(combo.cget("width")).split()[0])
+        except (TypeError, ValueError, tk.TclError):
+            closed = 0
+        chars = popdown_list_char_width(
+            longest, avg, closed, extra_px=POPDOWN_LIST_EXTRA_PX
+        )
+        try:
+            popdown = combo.tk.call("ttk::combobox::PopdownWindow", str(combo))
+            combo.tk.call(f"{popdown}.f.l", "configure", "-width", int(chars))
+        except tk.TclError:
+            return
 
     def _port_row(self, port):
         for entry in self.port_data:
@@ -2829,6 +2955,7 @@ class SerialPortApp:
 
     def _sync_port_selection_ui(self):
         port = self._selected_port()
+        self._update_manual_port_hover(port)
         row = self._port_row(port) if port else None
         has_ports = not self._automated_table_is_empty()
         state = picker_control_state(
@@ -3886,9 +4013,7 @@ class SerialPortApp:
         self._device_scan_enabled = bool(scan_devices)
 
     def _refresh_settings_port_list(self):
-        current = canonical_port_name(self.settings_port_var.get())
-        if current in ("", "* All *", NO_PORTS_LABEL):
-            current = None
+        current = self._selected_port()
         known = {entry[1] for entry in (self.port_data or ())}
         held = getattr(self, "_held_port", None)
         if current and current not in known and current != held:
@@ -3904,10 +4029,14 @@ class SerialPortApp:
             extra=(current, self._held_port),
         )
         values = port_combo_values(visible_rows, ports)
-        display_values = [format_port_display(port) for port in values]
+        drivers = {port: self._manual_driver_for(port) for port in values}
+        display_values = list(manual_port_dropdown_values(values, drivers))
+        self._manual_port_by_label = manual_port_label_map(
+            ((port, drivers.get(port)) for port in values)
+        )
         combo = getattr(self, "settings_port_combo", None)
         if combo is not None:
-            combo["values"] = list(display_values)
+            combo["values"] = display_values
         if not values:
             display = format_port_display(port_combo_display(values, current))
             if self.settings_port_var.get() != display:

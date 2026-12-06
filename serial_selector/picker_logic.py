@@ -754,6 +754,139 @@ def canonical_port_name(name):
     return collapsed
 
 
+# Three spaces between the port and its Serial Driver label, same gap Port
+# Status uses between groups. A port with no driver label gets no gap.
+MANUAL_PORT_DRIVER_GAP = PORT_STATUS_GROUP_SEP
+# Pixels past the longest popdown string (scrollbar + a little padding).
+POPDOWN_LIST_EXTRA_PX = 24
+
+
+def _stripped(value):
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def manual_port_driver_label(uart_label=None, description=None, identified_label=None):
+    """Serial Driver text for one Manually Port dropdown entry.
+
+    This is the Automated list's pre-identification chip name: UART
+    manufacturer + model (``uart_ic_label(match_uart_ic(...))``), otherwise
+    the port description, otherwise empty. ``identified_label`` is the
+    Connected Device text and is ignored, so the entry keeps the driver
+    label after a device is identified.
+    """
+    _ = identified_label
+    chip = _stripped(uart_label)
+    if chip:
+        return chip
+    return _stripped(description)
+
+
+def manual_port_dropdown_label(port, driver_label=None):
+    """``COM 5   FTDI FT232R``, or just the port when there is no driver label.
+
+    The port half is ``format_port_display``. No driver label means no
+    trailing spaces.
+    """
+    display = format_port_display(port)
+    driver = _stripped(driver_label)
+    if not display:
+        return driver
+    if not driver:
+        return display
+    return f"{display}{MANUAL_PORT_DRIVER_GAP}{driver}"
+
+
+def manual_port_dropdown_values(ports, driver_by_port=None):
+    """Full labels in ``ports`` order. Does not add or drop ports."""
+    driver_by_port = driver_by_port or {}
+    labels = []
+    for port in ports or ():
+        if not port:
+            continue
+        labels.append(
+            manual_port_dropdown_label(port, driver_by_port.get(port))
+        )
+    return tuple(labels)
+
+
+def manual_port_label_map(entries):
+    """Map dropdown text and bare names onto the OS port.
+
+    ``entries`` is ``(port, driver_label)`` pairs. Each port is stored under
+    its full label, its spaced display name, and the OS name. The first
+    port wins when two keys collide.
+    """
+    mapping = {}
+    for item in entries or ():
+        if not item:
+            continue
+        port = item[0]
+        if not port:
+            continue
+        port = str(port)
+        driver = item[1] if len(item) > 1 else None
+        for key in (
+            manual_port_dropdown_label(port, driver),
+            format_port_display(port),
+            port,
+        ):
+            if key and key not in mapping:
+                mapping[key] = port
+    return mapping
+
+
+def manual_port_entry_port(text, label_map=None):
+    """Text to feed ``canonical_port_name``.
+
+    An exact dropdown label or bare name in ``label_map`` returns that OS
+    port. A full label (port, three spaces, driver text) that is not in the
+    map still splits on the gap, so a typed or selected label resolves.
+    Other text is returned unchanged.
+    """
+    raw = _stripped(text)
+    if not raw:
+        return ""
+    if label_map:
+        hit = label_map.get(raw)
+        if hit:
+            return hit
+    if MANUAL_PORT_DRIVER_GAP in raw:
+        head = raw.split(MANUAL_PORT_DRIVER_GAP, 1)[0].strip()
+        if head:
+            return head
+    return raw
+
+
+def popdown_list_char_width(
+    text_px, avg_char_px, closed_width, extra_px=POPDOWN_LIST_EXTRA_PX
+):
+    """Character width for a combobox popdown so the longest entry fits.
+
+    Never narrower than ``closed_width`` (the closed field's character
+    width). Growing the list does not resize the field.
+    """
+    avg = max(int(avg_char_px) or 1, 1)
+    try:
+        pixels = int(text_px)
+    except (TypeError, ValueError):
+        pixels = 0
+    try:
+        extra = int(extra_px)
+    except (TypeError, ValueError):
+        extra = 0
+    need = max(0, pixels) + max(0, extra)
+    chars = max(1, (need + avg - 1) // avg)
+    try:
+        closed = int(closed_width)
+    except (TypeError, ValueError):
+        closed = 0
+    if closed < 0:
+        closed = 0
+    return max(chars, closed)
+
+
 def open_button_text(port, kind):
     """kind is empty | available | held | in_use. Label does not include the port."""
     if kind == "held" and port:
@@ -1475,10 +1608,11 @@ def automated_table_is_empty(visible_rows):
 
 
 def port_combo_values(visible_rows, ports=()):
-    """Manually Port dropdown entries.
+    """OS port names for the Manually Port dropdown.
 
     Empty Automated table → no entries and no placeholder label. Otherwise the
-    usual dropdown_ports list.
+    usual dropdown_ports list. Driver labels are applied on top of this list;
+    which ports appear does not change.
     """
     if automated_table_is_empty(visible_rows):
         return ()
