@@ -147,7 +147,14 @@
           "retries": 0,
           "on_fail": "stop"
         },
-        "ping": null,
+        "ping": {
+          "steps": [
+            {"send": "*OPC?\n", "pause_ms": 50}
+          ],
+          "pass": {"expect": "1", "timeout_ms": 100},
+          "retries": 0,
+          "on_fail": "stop"
+        },
         "power_off": null
       }
     },
