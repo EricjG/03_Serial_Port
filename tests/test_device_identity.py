@@ -168,6 +168,8 @@ MB607_RESET_TIMEOUT = (
     "DTR reset timeout waiting for 'Press CR key for command Debug Mode'"
 )
 MB607_INIT_WRITES = [b"\r", b"debug\r", b"\r", b"I\r"]
+MB607_POWER_OFF = b"x\r\n"
+HMP4040_POWER_OFF = b"SYST:LOC\n"
 MB607_STEPS_TEXT = "\n".join(
     (
         "wait 10",
@@ -694,7 +696,9 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
         label, baud = self._identify("COM5", "4292")
         self.assertEqual(label, "Revision 1.01")
         self.assertEqual(baud, 460800)
-        self.assertEqual(FakeSerial.instances[0].written, MB607_INIT_WRITES)
+        self.assertEqual(
+            FakeSerial.instances[0].written, MB607_INIT_WRITES + [MB607_POWER_OFF]
+        )
 
     def test_sim7080_identify_commands_and_label(self):
         FakeSerial.response = b"SIMCOM_SIM7080"
@@ -714,7 +718,7 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
             hmp["serial_parameters"]["baud_rates"],
         )
         for inst in FakeSerial.instances:
-            self.assertEqual(inst.written, [b"*IDN?\n"])
+            self.assertEqual(inst.written, [b"*IDN?\n", HMP4040_POWER_OFF])
 
     def test_hmp4040_real_idn_identifies_on_a_port_with_no_hameg_vid(self):
         FakeSerial.response = b"HAMEG,HMP4040,023226339,HW50020001/SW2.51\n"
@@ -722,7 +726,9 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
         self.assertEqual(label, "R&S HMP4040")
         self.assertEqual(baud, 115200)
         self.assertEqual(FakeSerial.instances[0].kwargs.get("baudrate"), 115200)
-        self.assertEqual(FakeSerial.instances[0].written, [b"*IDN?\n"])
+        self.assertEqual(
+            FakeSerial.instances[0].written, [b"*IDN?\n", HMP4040_POWER_OFF]
+        )
         self.assertEqual(len(FakeSerial.instances), 1)
 
     def test_other_hmp_model_does_not_identify(self):
