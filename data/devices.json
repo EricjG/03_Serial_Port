@@ -112,10 +112,10 @@
       }
     },
     {
-      "manufacturer": "Rohde & Schwarz",
+      "manufacturer": "R&S",
       "model": "HMP4040",
       "type": "Power Supply",
-      "short_description": "",
+      "short_description": "4-CHN Power Supply",
       "long_description": "",
       "controllers": [],
       "serial_parameters": {
@@ -140,14 +140,21 @@
             {"send": "*IDN?\n", "pause_ms": 500}
           ],
           "pass": {
-            "regex": "(?P<manufacturer>HAMEG|Rohde & Schwarz)\\s*,\\s*(?P<model>HMP(?:2020|2030|3030|4030|4040))\\s*,\\s*(?P<serial>\\d+)\\s*,\\s*HW\\d+/(?P<firmware>SW\\d+\\.\\d{2})"
+            "regex": "(?:HAMEG|Rohde & Schwarz|R&S)\\s*,\\s*HMP4040(?!\\w)"
           },
-          "device_column": "R&S HMP4040 4-CHN Power Supply",
+          "device_column": "{manufacturer} {model}",
           "append_response": false,
           "retries": 0,
           "on_fail": "stop"
         },
-        "ping": null,
+        "ping": {
+          "steps": [
+            {"send": "*OPC?\n", "pause_ms": 50}
+          ],
+          "pass": {"expect": "1", "timeout_ms": 100},
+          "retries": 0,
+          "on_fail": "stop"
+        },
         "power_off": null
       }
     },

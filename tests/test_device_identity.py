@@ -37,9 +37,12 @@ _install_import_stubs()
 
 from serial_selector.device_data import (  # noqa: E402
     device_matches_ids,
+    device_identity_fields,
     format_device_column,
+    identified_connected_label,
     load_device_file,
     load_devices_info_file,
+    match_device_info,
     load_serial_ports_file,
     scan_controller_ids,
 )
@@ -442,39 +445,50 @@ class RegexAndDeviceColumnTests(unittest.TestCase):
             "SIMCom SIM7080",
         )
 
-    def test_hmp4040_regex_named_groups(self):
+    def test_hmp4040_real_reply_shows_the_catalog_label(self):
         device = _device_by_model("HMP4040")
         pattern = device["sequence"]["identify"]["pass"]["regex"]
-        real = "HAMEG,HMP3030,023226339,HW50020001/SW2.51"
+        real = "HAMEG,HMP4040,023226339,HW50020001/SW2.51"
         match = re.search(pattern, real)
         self.assertIsNotNone(match)
-        self.assertEqual(match.group("manufacturer"), "HAMEG")
-        self.assertEqual(match.group("model"), "HMP3030")
-        self.assertEqual(match.group("serial"), "023226339")
-        self.assertEqual(match.group("firmware"), "SW2.51")
-        self.assertEqual(
-            format_device_column(device, match.groupdict()),
-            "R&S HMP4040 4-CHN Power Supply",
-        )
+        self.assertEqual(match.groupdict(), {})
         for reply in (
             "Rohde & Schwarz,HMP4040,055310003,HW50020001/SW2.41",
-            "HAMEG, HMP2020, 1, HW1/SW1.00",
-            "HAMEG,HMP2030,9,HW12/SW10.20",
-            "Rohde & Schwarz, HMP4030, 42, HW7/SW3.07",
-        ):
-            found = re.search(pattern, reply)
-            self.assertIsNotNone(found, msg=reply)
-            self.assertIn(found.group("model"), ("HMP2020", "HMP2030", "HMP4030", "HMP4040"))
-        for reply in (
+            "R&S,HMP4040,1",
+            "HAMEG, HMP4040",
             "Rohde & Schwarz, HMP4040, 12345, 2.0",
-            "HAMEG,HMP9999,023226339,HW50020001/SW2.51",
+        ):
+            self.assertIsNotNone(re.search(pattern, reply), msg=reply)
+        for reply in (
+            "HAMEG,HMP3030,023226339,HW50020001/SW2.51",
+            "HAMEG,HMP2020,1",
             "Agilent,HMP4040,023226339,HW50020001/SW2.51",
+            "HAMEG HMP4040",
             "not an instrument",
         ):
             self.assertIsNone(re.search(pattern, reply), msg=reply)
+        info_payload, error = load_devices_info_file(
+            str(ROOT / "data" / "devices_info.json")
+        )
+        self.assertIsNone(error)
+        info = match_device_info(info_payload["devices"], "R&S", "HMP4040")
+        self.assertEqual(
+            identified_connected_label(
+                info, device, format_device_column(device, match.groupdict())
+            ),
+            "R&S HMP4040 4-CHN Power Supply",
+        )
+        self.assertEqual(
+            device_identity_fields(info, device),
+            {
+                "manufacturer": "R&S",
+                "model": "HMP4040",
+                "short_description": "4-CHN Power Supply",
+            },
+        )
         self.assertEqual(
             SerialPortApp._connected_device_label(device),
-            "Rohde & Schwarz HMP4040",
+            "R&S HMP4040",
         )
 
     def test_empty_regex_is_skipped_the_same_way_identify_does(self):
@@ -703,16 +717,16 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
             self.assertEqual(inst.written, [b"*IDN?\n"])
 
     def test_hmp4040_real_idn_identifies_on_a_port_with_no_hameg_vid(self):
-        FakeSerial.response = b"HAMEG,HMP3030,023226339,HW50020001/SW2.51\n"
+        FakeSerial.response = b"HAMEG,HMP4040,023226339,HW50020001/SW2.51\n"
         label, baud = self._identify("COM5", None)
-        self.assertEqual(label, "R&S HMP4040 4-CHN Power Supply")
+        self.assertEqual(label, "R&S HMP4040")
         self.assertEqual(baud, 115200)
         self.assertEqual(FakeSerial.instances[0].kwargs.get("baudrate"), 115200)
         self.assertEqual(FakeSerial.instances[0].written, [b"*IDN?\n"])
         self.assertEqual(len(FakeSerial.instances), 1)
 
-    def test_hmp4040_non_matching_reply_does_not_identify(self):
-        FakeSerial.response = b"Rohde & Schwarz, HMP4040, 12345, 2.0"
+    def test_other_hmp_model_does_not_identify(self):
+        FakeSerial.response = b"HAMEG,HMP3030,023226339,HW50020001/SW2.51\n"
         label, baud = self._identify("COM5", "0x0403:0x6001")
         self.assertIsNone(label)
         self.assertIsNone(baud)
@@ -3140,11 +3154,11 @@ class BaudPairedDeviceDropdownTests(unittest.TestCase):
         self.assertEqual(
             [label for label in labels if "HMP4040" in label],
             [
-                "Rohde & Schwarz  HMP4040  115,200 Baud  (8 - None - 1 - None)",
-                "Rohde & Schwarz  HMP4040  9,600 Baud  (8 - None - 1 - None)",
-                "Rohde & Schwarz  HMP4040  19,200 Baud  (8 - None - 1 - None)",
-                "Rohde & Schwarz  HMP4040  38,400 Baud  (8 - None - 1 - None)",
-                "Rohde & Schwarz  HMP4040  57,600 Baud  (8 - None - 1 - None)",
+                "R&S  HMP4040  115,200 Baud  (8 - None - 1 - None)",
+                "R&S  HMP4040  9,600 Baud  (8 - None - 1 - None)",
+                "R&S  HMP4040  19,200 Baud  (8 - None - 1 - None)",
+                "R&S  HMP4040  38,400 Baud  (8 - None - 1 - None)",
+                "R&S  HMP4040  57,600 Baud  (8 - None - 1 - None)",
             ],
         )
         self.assertIn(

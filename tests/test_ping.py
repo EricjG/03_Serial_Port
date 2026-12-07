@@ -26,6 +26,10 @@ from tests.test_device_identity import (  # installs tk/serial stubs before seri
     _logged,
     _sequence_device,
 )
+from serial_selector.picker_logic import (
+    DEVICE_STATUS_UNIDENTIFIED,
+    identified_device_message,
+)
 from serial_port_app import PING_FAIL_LOG, PING_OK_LOG, SerialPortApp
 
 KEEP = "Revision 1.01 KEEP"
@@ -179,7 +183,7 @@ class PingSchemaTests(unittest.TestCase):
         self.assertIn("ping", error)
         self.assertIn("on_fail", error)
 
-    def test_repo_file_pings_only_mb607(self):
+    def test_repo_file_ping_blocks(self):
         with open(DEVICES_JSON, encoding="utf-8") as handle:
             raw = json.load(handle)
         for device in raw["devices"]:
@@ -194,7 +198,12 @@ class PingSchemaTests(unittest.TestCase):
         )
         self.assertEqual(ping["retries"], 0)
         self.assertEqual(ping["on_fail"], "stop")
-        for model in ("SIM7080", "HMP4040", "S-Woom32"):
+        hmp = by_model["HMP4040"]["sequence"]["ping"]
+        self.assertEqual(hmp["steps"], [{"send": "*OPC?\n", "pause_ms": 50}])
+        self.assertEqual(hmp["pass"], {"expect": "1", "timeout_ms": 100})
+        self.assertEqual(hmp["retries"], 0)
+        self.assertEqual(hmp["on_fail"], "stop")
+        for model in ("SIM7080", "S-Woom32"):
             self.assertIsNone(by_model[model]["sequence"]["ping"])
 
     def test_identify_run_does_not_send_ping(self):
@@ -429,6 +438,58 @@ class PingRecheckTests(FakeSerialTests):
         self.assertNotIn("COM8", app._identified_device_by_port)
         self.assertIn(PING_FAIL_LOG, _logged(app._log_cont))
         self.assertIn(b"INIT\r", _written())
+
+    def test_hmp_ping_ok_keeps_the_identified_row(self):
+        hmp = _device_by_model("HMP4040")
+        label = "R&S HMP4040 4-CHN Power Supply"
+        row = _row(name=label, baud=115200)
+        app = self._scan_app(row, hmp)
+        FakeSerial.response = b"1\n"
+        self._run_scan(app)
+        self.assertEqual(app.port_data[0], row)
+        self.assertEqual(app.port_data[0][0], "Identified")
+        self.assertEqual(app.port_data[0][3], label)
+        self.assertEqual(app._identified_device_by_port["COM8"], hmp)
+        self.assertEqual(_written(), [b"*OPC?\n"])
+        self.assertNotIn(b"*IDN?\n", _written())
+        self.assertEqual(FakeSerial.instances[0].kwargs.get("baudrate"), 115200)
+        self.assertIn(PING_OK_LOG, _logged(app._log_cont))
+        self.assertNotIn(PING_FAIL_LOG, _logged(app._log_cont))
+
+    def test_hmp_ping_no_reply_clears_the_identified_row(self):
+        hmp = _device_by_model("HMP4040")
+        label = "R&S HMP4040 4-CHN Power Supply"
+        app = self._scan_app(_row(name=label, baud=115200), hmp)
+        app.serial_ports = {"serial_ports": []}
+        app.devices_info = {"devices": []}
+        app._device_entries = [label]
+        app._identify_fail_count = 0
+        app._identify_fail_key = None
+        app.settings_device_var = None
+        app.settings_port_var = MagicMock()
+        app.settings_port_var.get.return_value = "COM8"
+        app._manual_port_by_label = {}
+        app.device_status_var = MagicMock()
+        FakeSerial.response = b""
+        self._run_scan(app)
+        row = app.port_data[0]
+        self.assertEqual(row[0], "Available")
+        self.assertIsNone(row[3])
+        self.assertIsNone(row[5])
+        self.assertNotIn("COM8", app._identified_device_by_port)
+        self.assertEqual(_written(), [b"*OPC?\n"] + [b"*IDN?\n"] * 5)
+        self.assertIn(PING_FAIL_LOG, _logged(app._log_cont))
+        column = app._driver_or_device_column(
+            row[0], row[3], row[4], row[2], None
+        )
+        self.assertNotIn("HMP4040", column)
+        self.assertNotIn("R&S", column)
+        SerialPortApp._refresh_identified_device_message(app)
+        app.device_status_var.set.assert_called_with(DEVICE_STATUS_UNIDENTIFIED)
+        self.assertEqual(
+            identified_device_message(None, hmp),
+            DEVICE_STATUS_UNIDENTIFIED,
+        )
 
     def test_manual_identify_runs_the_full_sequence(self):
         device = _box()
