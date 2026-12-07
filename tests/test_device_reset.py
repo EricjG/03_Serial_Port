@@ -24,6 +24,7 @@ from tests.test_device_identity import (
     FakeSerialTests,
     MB607_EXPECT,
     MB607_INIT_WRITES,
+    MB607_POWER_OFF,
     MB607_NOISY_PROBE_REPLY,
     MB607_PROBE_REPLY,
     MB607_RESET_TIMEOUT,
@@ -141,9 +142,18 @@ class ResetSchemaTests(unittest.TestCase):
         for model in ("SIM7080", "HMP4040", "S-Woom32"):
             sequence = by_model[model]["sequence"]
             self.assertIsNone(sequence["power_on"])
-            self.assertIsNone(sequence["power_off"])
             for step in (sequence["hw_init"], sequence["identify"]):
                 self.assertTrue(all("pulse" not in item for item in step["steps"]))
+        for model in ("SIM7080", "S-Woom32"):
+            self.assertIsNone(by_model[model]["sequence"]["power_off"])
+        hmp_off = by_model["HMP4040"]["sequence"]["power_off"]
+        self.assertEqual(
+            hmp_off["steps"], [{"send": "SYST:LOC\n", "pause_ms": 0}]
+        )
+        self.assertEqual(hmp_off["pass"], {})
+        mb_off = by_model["MB607"]["sequence"]["power_off"]
+        self.assertEqual(mb_off["steps"], [{"send": "x\r\n", "pause_ms": 0}])
+        self.assertEqual(mb_off["pass"], {})
 
     def test_old_commands_are_rejected(self):
         migrated, error = migrate_device(
@@ -293,7 +303,7 @@ class ResetSequenceSuccessTests(FakeSerialTests):
         self.assertEqual(baud, 460800)
         self.assertEqual(device["model"], "MB607")
         ser = FakeSerial.instances[0]
-        self.assertEqual(ser.written, MB607_INIT_WRITES)
+        self.assertEqual(ser.written, MB607_INIT_WRITES + [MB607_POWER_OFF])
         dtr_open = [
             event[1] for event in ser.events if event[0] == "dtr" and event[2] is True
         ]
@@ -332,7 +342,7 @@ class ResetSequenceSuccessTests(FakeSerialTests):
         attempt_logs = _log_lines(app._log_cont)
         self.assertTrue(any("Error:" in line for line in attempt_logs))
         self.assertTrue(any(MB607_RESET_TIMEOUT[:20] in line for line in attempt_logs))
-        self.assertEqual(FakeSerial.instances[0].written, [])
+        self.assertEqual(FakeSerial.instances[0].written, [MB607_POWER_OFF])
 
     def test_expect_timeout_is_identify_failure(self):
         FakeSerial.response = MB607_WAIT_FOR.encode()
@@ -357,7 +367,7 @@ class ResetSequenceSuccessTests(FakeSerialTests):
         # Shipped MB607 retries is 0, so the failed hw_init step runs once.
         self.assertEqual(
             FakeSerial.instances[0].written,
-            [b"\r", b"debug\r", b"\r"],
+            [b"\r", b"debug\r", b"\r", MB607_POWER_OFF],
         )
 
     def test_device_without_reset_unchanged(self):
@@ -403,7 +413,9 @@ class ResetSequenceSuccessTests(FakeSerialTests):
             )
         self.assertEqual(label, "Revision 1.01")
         self.assertEqual(device["model"], "MB607")
-        self.assertEqual(FakeSerial.instances[0].written, MB607_INIT_WRITES)
+        self.assertEqual(
+            FakeSerial.instances[0].written, MB607_INIT_WRITES + [MB607_POWER_OFF]
+        )
         self.assertEqual(
             [call.args[0] for call in slept.call_args_list[:5]],
             [0.1, 0.01, 0.01, 0.01, 0.1],

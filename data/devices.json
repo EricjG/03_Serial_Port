@@ -108,7 +108,14 @@
           "retries": 0,
           "on_fail": "stop"
         },
-        "power_off": null
+        "power_off": {
+          "steps": [
+            {"send": "x\r\n", "pause_ms": 0}
+          ],
+          "pass": {},
+          "retries": 0,
+          "on_fail": "stop"
+        }
       }
     },
     {
@@ -155,7 +162,14 @@
           "retries": 0,
           "on_fail": "stop"
         },
-        "power_off": null
+        "power_off": {
+          "steps": [
+            {"send": "SYST:LOC\n", "pause_ms": 0}
+          ],
+          "pass": {},
+          "retries": 0,
+          "on_fail": "stop"
+        }
       }
     },
     {

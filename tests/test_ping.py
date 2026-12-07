@@ -477,7 +477,9 @@ class PingRecheckTests(FakeSerialTests):
         self.assertIsNone(row[3])
         self.assertIsNone(row[5])
         self.assertNotIn("COM8", app._identified_device_by_port)
-        self.assertEqual(_written(), [b"*OPC?\n"] + [b"*IDN?\n"] * 5)
+        self.assertEqual(
+            _written(), [b"*OPC?\n"] + [b"*IDN?\n", b"SYST:LOC\n"] * 5
+        )
         self.assertIn(PING_FAIL_LOG, _logged(app._log_cont))
         column = app._driver_or_device_column(
             row[0], row[3], row[4], row[2], None

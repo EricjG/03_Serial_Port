@@ -150,6 +150,9 @@ AUTO_DEVICE_SCAN_MS = 1000  # repeat once a second when the header box is checke
 OPEN_WAIT_POLL_MS = 50
 OPEN_WAIT_STATUS = "Waiting for scan to finish..."
 PORT_OPEN_TIMEOUT = 0.15  # seconds; faster availability probe
+# Read timeout for a close-time power_off open. The step does not wait for
+# a reply; this only caps a read so one stuck port cannot hold the close.
+POWER_OFF_TIMEOUT_S = 0.25
 
 # pyserial: ser.dtr = True asserts DTR (this adapter's TTL pin goes LOW);
 # ser.dtr = False deasserts DTR (TTL HIGH). MB607 reset is active-low on DTR,
@@ -3350,10 +3353,21 @@ class SerialPortApp:
         payload = self._select_handoff_payload()
         port = (payload.get("port_settings") or {}).get("port")
         if port:
-            self._log(f"Selected port: {port}")
-        self._print_handoff_json(payload)
+            try:
+                self._log(f"Selected port: {port}")
+            except Exception:
+                pass
+        # No port: print the null handoff and stay open. Do not power down.
         if not port:
+            self._print_handoff_json(payload)
             return
+        # Release and power down before the JSON, so the caller can open
+        # the port as soon as the handoff is printed.
+        try:
+            self._power_off_and_release_ports()
+        except Exception as exc:
+            self._log_power_off_error(port, exc)
+        self._print_handoff_json(payload)
         self._shutdown()
 
     def _select_handoff_payload(self):
@@ -3904,6 +3918,11 @@ class SerialPortApp:
         self._exit_wrap = exit_wrap
 
     def _on_exit(self):
+        """Exit button and WM_DELETE_WINDOW. Power down, then the null JSON."""
+        try:
+            self._power_off_and_release_ports()
+        except Exception as exc:
+            self._log_power_off_error(None, exc)
         self._print_handoff_json(exit_handoff_payload())
         self._shutdown()
 
@@ -3914,8 +3933,138 @@ class SerialPortApp:
         except Exception:
             pass
         self._clear_auto_scans()
+        try:
+            self._power_off_and_release_ports()
+        except Exception:
+            pass
         self._release_serial()
         self.root.destroy()
+
+    def _log_power_off_error(self, port, exc):
+        where = f"{port} - " if port else ""
+        try:
+            self._step_log(f"{where}power off failed: {exc}")
+        except Exception:
+            pass
+
+    def _power_off_and_release_ports(self):
+        """Send sequence.power_off for identified ports this app can open.
+
+        Skips a null power_off and any row still marked In Use. Uses the
+        baud and frame the port was identified with. One port's error is
+        logged and the rest still run. The held port is closed first and
+        again at the end, so nothing stays open. A second call only
+        releases: Select runs this before its JSON, and shutdown runs it
+        again without sending twice.
+        """
+        if getattr(self, "_power_off_done", False):
+            try:
+                self._release_serial()
+            except Exception:
+                pass
+            self._held_port = None
+            return
+        self._power_off_done = True
+        try:
+            self._release_serial()
+        except Exception as exc:
+            self._log_power_off_error(getattr(self, "_held_port", None), exc)
+        self._held_port = None
+        try:
+            identified = dict(getattr(self, "_identified_device_by_port", None) or {})
+            rows = {}
+            for row in getattr(self, "port_data", None) or []:
+                if row and len(row) > 1 and row[1]:
+                    rows[row[1]] = row
+            for port, device in identified.items():
+                try:
+                    self._send_one_power_off(port, device, rows.get(port))
+                except Exception as exc:
+                    self._log_power_off_error(port, exc)
+        except Exception as exc:
+            self._log_power_off_error(None, exc)
+        try:
+            self._release_serial()
+        except Exception:
+            pass
+        self._held_port = None
+
+    def _power_off_serial_kwargs(self, port, device, row):
+        """Baud and frame from the identify result, else the device profile."""
+        record = (getattr(self, "_port_bottom_status_by_port", None) or {}).get(port)
+        row_baud = row[5] if row and len(row) > 5 else None
+        use_record = (
+            isinstance(record, dict)
+            and record.get("kind") == PORT_STATUS_KIND_IDENTIFIED
+            and record.get("baud") not in (None, "")
+        )
+        if use_record:
+            baud = record.get("baud")
+            data_bits = record.get("data_bits", 8)
+            parity = record.get("parity", "N")
+            stop_bits = record.get("stop_bits", 1)
+            flow = record.get("flow_control", "None")
+        else:
+            profile = {}
+            opener = getattr(self, "_open_profile", None)
+            if callable(opener):
+                profile = opener(device, row_baud) or {}
+            baud = profile.get("baud") or row_baud
+            data_bits = profile.get("bytesize", 8)
+            parity = profile.get("parity", "N")
+            stop_bits = profile.get("stopbits", 1)
+            flow = profile.get("flow_control", "None")
+        try:
+            baudrate = int(baud)
+        except (TypeError, ValueError):
+            return None
+        if baudrate <= 0:
+            return None
+        try:
+            bytesize = int(data_bits)
+        except (TypeError, ValueError):
+            bytesize = 8
+        if stop_bits in (None, ""):
+            stop_bits = 1
+        kwargs = {
+            "baudrate": baudrate,
+            "parity": parity or "N",
+            "bytesize": bytesize,
+            "stopbits": stop_bits,
+            "timeout": POWER_OFF_TIMEOUT_S,
+        }
+        try:
+            kwargs.update(serial_flow_kwargs(flow))
+        except Exception:
+            pass
+        return kwargs
+
+    def _send_one_power_off(self, port, device, row):
+        if not port or not isinstance(device, dict):
+            return
+        if row and row[0] == "In Use":
+            return
+        sequence = device.get("sequence")
+        power_off = sequence.get("power_off") if isinstance(sequence, dict) else None
+        if not isinstance(power_off, dict):
+            return
+        kwargs = self._power_off_serial_kwargs(port, device, row)
+        if not kwargs:
+            self._log_power_off_error(port, "no identified serial settings")
+            return
+        try:
+            with open_serial_idle_dtr(port, **kwargs) as ser:
+                _ok, _buf, error, _match = run_sequence_step(
+                    ser,
+                    power_off,
+                    port=port,
+                    log=self._step_log,
+                    sleep=time.sleep,
+                )
+            if error:
+                self._log_power_off_error(port, error)
+        except Exception as exc:
+            self._log_power_off_error(port, exc)
 
     # ------------------------------------------------------------- helpers
     @staticmethod
