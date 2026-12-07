@@ -350,35 +350,49 @@ class VendorIdMatchTests(unittest.TestCase):
     def test_known_vendor_ids_select_the_expected_models(self):
         self.assertEqual(
             [d["model"] for d in _devices_for_vid("1027")],
-            ["SIM7080"],
+            ["SIM7080", "HMP4040"],
         )
         self.assertEqual(
             [
                 (d["model"], d["serial_parameters"]["baud_rates"])
                 for d in _devices_for_vid("4292")
             ],
-            [("MB607", [460800, 115200])],
+            [
+                ("MB607", [460800, 115200]),
+                ("HMP4040", [115200, 9600, 19200, 38400, 57600]),
+            ],
         )
         self.assertEqual(
             [d["model"] for d in _devices_for_vid("0x10C4")],
-            ["MB607"],
+            ["MB607", "HMP4040"],
         )
         self.assertEqual(
             [d["model"] for d in _devices_for_vid("0x067B")],
-            ["MB607"],
-        )
-        self.assertEqual(
-            [d["model"] for d in _devices_for_vid("1234")],
-            ["HMP4040"],
+            ["MB607", "HMP4040"],
         )
         self.assertEqual(
             [d["model"] for d in _devices_for_vid("4592")],
-            ["S-Woom32"],
+            ["HMP4040", "S-Woom32"],
         )
 
-    def test_unknown_vendor_id_matches_nothing(self):
-        self.assertEqual(_devices_for_vid("9999"), [])
-        self.assertEqual(_devices_for_vid("Unknown"), [])
+    def test_hmp4040_is_tried_on_every_port(self):
+        """RS-232: the port VID is the adapter's, or none. No Hameg USB id."""
+        hmp = _device_by_model("HMP4040")
+        self.assertEqual(hmp["controllers"], [])
+        self.assertEqual(
+            [d["model"] for d in _devices_for_vid("9999")],
+            ["HMP4040"],
+        )
+        self.assertEqual(
+            [d["model"] for d in _devices_for_vid("Unknown")],
+            ["HMP4040"],
+        )
+        self.assertEqual(
+            [d["model"] for d in _devices_for_vid(None)],
+            ["HMP4040"],
+        )
+        self.assertTrue(device_matches_ids(hmp, None))
+        self.assertTrue(device_matches_ids(hmp, "0x0403", "0x6001"))
 
     def test_vendor_id_int_and_str_are_the_same_match(self):
         self.assertTrue(SerialPortApp._vendor_id_in_list(4292, ["4292"]))
@@ -430,17 +444,34 @@ class RegexAndDeviceColumnTests(unittest.TestCase):
 
     def test_hmp4040_regex_named_groups(self):
         device = _device_by_model("HMP4040")
-        match = re.search(
-            device["sequence"]["identify"]["pass"]["regex"],
-            "Rohde & Schwarz, HMP4040, 12345, 2.0",
-        )
+        pattern = device["sequence"]["identify"]["pass"]["regex"]
+        real = "HAMEG,HMP3030,023226339,HW50020001/SW2.51"
+        match = re.search(pattern, real)
         self.assertIsNotNone(match)
-        self.assertEqual(match.group("serial"), "12345")
-        self.assertEqual(match.group("firmware"), "2.0")
+        self.assertEqual(match.group("manufacturer"), "HAMEG")
+        self.assertEqual(match.group("model"), "HMP3030")
+        self.assertEqual(match.group("serial"), "023226339")
+        self.assertEqual(match.group("firmware"), "SW2.51")
         self.assertEqual(
             format_device_column(device, match.groupdict()),
-            "Rohde & Schwarz HMP4040 (S/N: 12345, FW: 2.0)",
+            "HAMEG HMP3030 (S/N: 023226339, FW: SW2.51)",
         )
+        for reply in (
+            "Rohde & Schwarz,HMP4040,055310003,HW50020001/SW2.41",
+            "HAMEG, HMP2020, 1, HW1/SW1.00",
+            "HAMEG,HMP2030,9,HW12/SW10.20",
+            "Rohde & Schwarz, HMP4030, 42, HW7/SW3.07",
+        ):
+            found = re.search(pattern, reply)
+            self.assertIsNotNone(found, msg=reply)
+            self.assertIn(found.group("model"), ("HMP2020", "HMP2030", "HMP4030", "HMP4040"))
+        for reply in (
+            "Rohde & Schwarz, HMP4040, 12345, 2.0",
+            "HAMEG,HMP9999,023226339,HW50020001/SW2.51",
+            "Agilent,HMP4040,023226339,HW50020001/SW2.51",
+            "not an instrument",
+        ):
+            self.assertIsNone(re.search(pattern, reply), msg=reply)
         self.assertEqual(
             SerialPortApp._connected_device_label(device),
             "Rohde & Schwarz HMP4040",
@@ -658,12 +689,35 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
         self.assertEqual(baud, 115200)
         self.assertEqual(FakeSerial.instances[0].written, [b"AT\r", b"AT+GMM\r"])
 
-    def test_wrong_vendor_id_does_not_open_serial(self):
+    def test_unknown_vendor_id_probes_hmp4040_and_ignores_other_replies(self):
         FakeSerial.response = b"SIMCOM_SIM7080"
         label, baud = self._identify("COM5", "9999")
         self.assertIsNone(label)
         self.assertIsNone(baud)
-        self.assertEqual(FakeSerial.instances, [])
+        hmp = _device_by_model("HMP4040")
+        self.assertEqual(
+            [inst.kwargs.get("baudrate") for inst in FakeSerial.instances],
+            hmp["serial_parameters"]["baud_rates"],
+        )
+        for inst in FakeSerial.instances:
+            self.assertEqual(inst.written, [b"*IDN?\n"])
+
+    def test_hmp4040_real_idn_identifies_on_a_port_with_no_hameg_vid(self):
+        FakeSerial.response = b"HAMEG,HMP3030,023226339,HW50020001/SW2.51\n"
+        label, baud = self._identify("COM5", None)
+        self.assertEqual(
+            label, "HAMEG HMP3030 (S/N: 023226339, FW: SW2.51)"
+        )
+        self.assertEqual(baud, 115200)
+        self.assertEqual(FakeSerial.instances[0].kwargs.get("baudrate"), 115200)
+        self.assertEqual(FakeSerial.instances[0].written, [b"*IDN?\n"])
+        self.assertEqual(len(FakeSerial.instances), 1)
+
+    def test_hmp4040_non_matching_reply_does_not_identify(self):
+        FakeSerial.response = b"Rohde & Schwarz, HMP4040, 12345, 2.0"
+        label, baud = self._identify("COM5", "0x0403:0x6001")
+        self.assertIsNone(label)
+        self.assertIsNone(baud)
 
     def test_empty_controllers_are_tried_on_any_port(self):
         empty = {
@@ -874,6 +928,7 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
         app.port_data = [("Open", "COM3", "0x0403:0x6001", None, "FTDI", None)]
         self.assertTrue(app._device_allowed_on_port(_device_by_model("SIM7080"), "COM3"))
         self.assertFalse(app._device_allowed_on_port(_device_by_model("MB607"), "COM3"))
+        self.assertTrue(app._device_allowed_on_port(_device_by_model("HMP4040"), "COM3"))
         self.assertTrue(app._device_allowed_on_port({"controllers": []}, "COM3"))
         self.assertTrue(app._device_allowed_on_port({}, "COM3"))
 
@@ -938,10 +993,13 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
         """hw_init still sleeps its pause. Identify stops when the regex hits."""
         FakeSerial.response = b"SIMCOM_SIM7080"
         app = _bare_app()
+        sim = _device_by_model("SIM7080")
         with patch("serial_port_app.serial.Serial", FakeSerial), patch(
             "serial_port_app.time.sleep"
         ) as slept:
-            app._identify_device_with_defs("COM5", "1027", _load_definitions())
+            app._identify_device_with_defs(
+                "COM5", "1027", {"devices": [sim]}
+            )
         self.assertEqual([call.args[0] for call in slept.call_args_list], [0.5])
 
     def test_open_failure_logs_error_then_tries_next_baud(self):
@@ -3073,12 +3131,22 @@ class BaudPairedDeviceDropdownTests(unittest.TestCase):
         app.device_definitions = _load_definitions()
         app._rebuild_device_entries()
         labels = [row[0] for row in app._device_entries]
-        self.assertEqual(len(labels), 5)
+        self.assertEqual(len(labels), 9)
         self.assertEqual(
             [label for label in labels if "MB607" in label],
             [
                 "MUX Wiring  MB607  460,800 Baud  (8 - None - 1 - None)",
                 "MUX Wiring  MB607  115,200 Baud  (8 - None - 1 - None)",
+            ],
+        )
+        self.assertEqual(
+            [label for label in labels if "HMP4040" in label],
+            [
+                "Rohde & Schwarz  HMP4040  115,200 Baud  (8 - None - 1 - None)",
+                "Rohde & Schwarz  HMP4040  9,600 Baud  (8 - None - 1 - None)",
+                "Rohde & Schwarz  HMP4040  19,200 Baud  (8 - None - 1 - None)",
+                "Rohde & Schwarz  HMP4040  38,400 Baud  (8 - None - 1 - None)",
+                "Rohde & Schwarz  HMP4040  57,600 Baud  (8 - None - 1 - None)",
             ],
         )
         self.assertIn(

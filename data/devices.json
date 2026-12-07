@@ -117,13 +117,9 @@
       "type": "Power Supply",
       "short_description": "",
       "long_description": "",
-      "controllers": [
-        {
-          "vid": "0x04D2"
-        }
-      ],
+      "controllers": [],
       "serial_parameters": {
-        "baud_rates": [9600],
+        "baud_rates": [115200, 9600, 19200, 38400, 57600],
         "data_bits": 8,
         "parity": "None",
         "stop_bits": 1,
@@ -141,10 +137,10 @@
         },
         "identify": {
           "steps": [
-            {"send": "*idn?\r", "pause_ms": 500}
+            {"send": "*IDN?\n", "pause_ms": 500}
           ],
           "pass": {
-            "regex": "(?P<manufacturer>Rohde & Schwarz), (?P<model>HMP4040), (?P<serial>\\d+), (?P<firmware>\\d+\\.\\d+)"
+            "regex": "(?P<manufacturer>HAMEG|Rohde & Schwarz)\\s*,\\s*(?P<model>HMP(?:2020|2030|3030|4030|4040))\\s*,\\s*(?P<serial>\\d+)\\s*,\\s*HW\\d+/(?P<firmware>SW\\d+\\.\\d{2})"
           },
           "device_column": "{manufacturer} {model} (S/N: {serial}, FW: {firmware})",
           "append_response": false,

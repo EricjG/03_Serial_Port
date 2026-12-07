@@ -211,4 +211,4 @@ Every catalog entry, including the Unknown Port `0x0000:0x0000` row (and the row
 
 ## devices_info.json hardware
 
-Every device has a `hardware` key. MB607 is the 8-pin SIP-Male list (`TX`, `RX`, `GND`, `PWR`, `nRST`, `NA`, `NA`, `CH08`) with the voltages and currents in the file. SIM7080, HMP4040, and S-Woom32 are `"hardware": null` until pins are known. Errors in this file are still only logged.
+Every device has a `hardware` key. MB607 is the 8-pin SIP-Male list (`TX`, `RX`, `GND`, `PWR`, `nRST`, `NA`, `NA`, `CH08`) with the voltages and currents in the file. HMP4040 is the 9-pin DB9-Female RS-232 list from the HMP manual (pin 2 `TX` out of the supply, pin 3 `RX` into the supply, pin 5 `GND`, pin 7 `CTS`, pin 8 `RTS`, pin 9 `PWR` +5 V, others `NA`). SIM7080 and S-Woom32 are `"hardware": null` until pins are known. Errors in this file are still only logged.
