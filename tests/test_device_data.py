@@ -637,19 +637,22 @@ class DeviceColumnTests(unittest.TestCase):
             hmp["serial_parameters"]["baud_rates"],
             [115200, 9600, 19200, 38400, 57600],
         )
+        self.assertEqual(hmp["manufacturer"], "R&S")
+        self.assertEqual(hmp["short_description"], "4-CHN Power Supply")
         self.assertEqual(
             hmp["sequence"]["identify"]["device_column"],
-            "R&S HMP4040 4-CHN Power Supply",
+            "{manufacturer} {model}",
         )
+        self.assertFalse(hmp["sequence"]["identify"]["append_response"])
+        self.assertEqual(format_device_column(hmp), "R&S HMP4040")
+        info, info_error = load_devices_info_file(str(DEVICES_INFO_JSON))
+        self.assertIsNone(info_error)
+        hmp_info = match_device_info(info["devices"], "R&S", "HMP4040")
         self.assertEqual(
-            format_device_column(
+            identified_connected_label(
+                hmp_info,
                 hmp,
-                {
-                    "serial": "023226339",
-                    "firmware": "SW2.51",
-                    "manufacturer": "HAMEG",
-                    "model": "HMP3030",
-                },
+                "HAMEG,HMP4040,023226339,HW50020001/SW2.51",
             ),
             "R&S HMP4040 4-CHN Power Supply",
         )
