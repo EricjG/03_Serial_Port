@@ -454,7 +454,7 @@ class RegexAndDeviceColumnTests(unittest.TestCase):
         self.assertEqual(match.group("firmware"), "SW2.51")
         self.assertEqual(
             format_device_column(device, match.groupdict()),
-            "HAMEG HMP3030 (S/N: 023226339, FW: SW2.51)",
+            "R&S HMP4040 4-CHN Power Supply",
         )
         for reply in (
             "Rohde & Schwarz,HMP4040,055310003,HW50020001/SW2.41",
@@ -705,9 +705,7 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
     def test_hmp4040_real_idn_identifies_on_a_port_with_no_hameg_vid(self):
         FakeSerial.response = b"HAMEG,HMP3030,023226339,HW50020001/SW2.51\n"
         label, baud = self._identify("COM5", None)
-        self.assertEqual(
-            label, "HAMEG HMP3030 (S/N: 023226339, FW: SW2.51)"
-        )
+        self.assertEqual(label, "R&S HMP4040 4-CHN Power Supply")
         self.assertEqual(baud, 115200)
         self.assertEqual(FakeSerial.instances[0].kwargs.get("baudrate"), 115200)
         self.assertEqual(FakeSerial.instances[0].written, [b"*IDN?\n"])

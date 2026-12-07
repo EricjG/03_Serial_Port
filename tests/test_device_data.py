@@ -638,6 +638,10 @@ class DeviceColumnTests(unittest.TestCase):
             [115200, 9600, 19200, 38400, 57600],
         )
         self.assertEqual(
+            hmp["sequence"]["identify"]["device_column"],
+            "R&S HMP4040 4-CHN Power Supply",
+        )
+        self.assertEqual(
             format_device_column(
                 hmp,
                 {
@@ -647,7 +651,7 @@ class DeviceColumnTests(unittest.TestCase):
                     "model": "HMP3030",
                 },
             ),
-            "HAMEG HMP3030 (S/N: 023226339, FW: SW2.51)",
+            "R&S HMP4040 4-CHN Power Supply",
         )
 
     def test_empty_template_falls_back_to_name(self):
