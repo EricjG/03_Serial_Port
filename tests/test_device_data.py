@@ -632,11 +632,22 @@ class DeviceColumnTests(unittest.TestCase):
             "SIMCom SIM7080",
         )
         hmp = next(d for d in payload["devices"] if d["model"] == "HMP4040")
+        self.assertEqual(hmp["controllers"], [])
+        self.assertEqual(
+            hmp["serial_parameters"]["baud_rates"],
+            [115200, 9600, 19200, 38400, 57600],
+        )
         self.assertEqual(
             format_device_column(
-                hmp, {"serial": "12345", "firmware": "2.0", "manufacturer": "Rohde & Schwarz", "model": "HMP4040"}
+                hmp,
+                {
+                    "serial": "023226339",
+                    "firmware": "SW2.51",
+                    "manufacturer": "HAMEG",
+                    "model": "HMP3030",
+                },
             ),
-            "Rohde & Schwarz HMP4040 (S/N: 12345, FW: 2.0)",
+            "HAMEG HMP3030 (S/N: 023226339, FW: SW2.51)",
         )
 
     def test_empty_template_falls_back_to_name(self):
@@ -666,7 +677,7 @@ class DeviceColumnTests(unittest.TestCase):
         self.assertEqual(hmp["sequence"]["hw_init"]["steps"], [{"pause_ms": 500}])
         self.assertEqual(
             hmp["sequence"]["identify"]["steps"],
-            [{"send": "*idn?\r", "pause_ms": 500}],
+            [{"send": "*IDN?\n", "pause_ms": 500}],
         )
         swoom = by_model["S-Woom32"]
         self.assertEqual(
@@ -878,7 +889,27 @@ class DevicesInfoFileTests(unittest.TestCase):
             ],
         )
         self.assertNotIn("voltages", mb607["hardware"])
-        for model in ("SIM7080", "HMP4040", "S-Woom32"):
+        hmp = next(item for item in info["devices"] if item["model"] == "HMP4040")
+        self.assertEqual(hmp["hardware"]["interfaces"], ["DB9-Female"])
+        self.assertEqual(hmp["hardware"]["total_pins"], 9)
+        self.assertEqual(
+            [
+                (pin["signal"], pin["pin"], pin["voltage"], pin["current"])
+                for pin in hmp["hardware"]["pins"]
+            ],
+            [
+                ("NA", 1, "NA", "NA"),
+                ("TX", 2, "±12", "NA"),
+                ("RX", 3, "±12", "NA"),
+                ("NA", 4, "NA", "NA"),
+                ("GND", 5, "0.0", "NA"),
+                ("NA", 6, "NA", "NA"),
+                ("CTS", 7, "±12", "NA"),
+                ("RTS", 8, "±12", "NA"),
+                ("PWR", 9, "5.0", "400m"),
+            ],
+        )
+        for model in ("SIM7080", "S-Woom32"):
             entry = next(item for item in info["devices"] if item["model"] == model)
             self.assertIn("hardware", entry)
             self.assertIsNone(entry["hardware"])
