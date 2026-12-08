@@ -3184,8 +3184,13 @@ class SerialPortApp:
         self._release_serial()
         self._held_port = None
         self._log(f"Closed {port}")
-        row = self._port_row(port)
-        status = "Identified" if row and row[3] else "Available"
+        # Bold / Identified follows a device that was actually found.
+        # The row's name field is not that flag: a driver label or a name
+        # left behind after a miss would mark the line Identified on Close.
+        identified = (getattr(self, "_identified_device_by_port", None) or {}).get(
+            port
+        )
+        status = "Identified" if identified else "Available"
         self._set_port_row(port, status=status, keep_device=True)
         self._store_bottom_port_status(port, PORT_STATUS_KIND_SELECTED)
 
@@ -4538,7 +4543,13 @@ class SerialPortApp:
                 vendor_id,
                 identified_map.get(port),
             )
-            tags = ("identified",) if status == "Identified" else ()
+            # Same rule as Close: bold only when this port has an identified
+            # device. A stale Identified status with no device stays regular.
+            tags = (
+                ("identified",)
+                if status == "Identified" and identified_map.get(port)
+                else ()
+            )
             self.tree.insert(
                 "",
                 tk.END,
