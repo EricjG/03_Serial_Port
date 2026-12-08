@@ -298,6 +298,9 @@ class PingRecheckTests(FakeSerialTests):
         self.assertEqual(ser.kwargs.get("parity"), "N")
         self.assertEqual(ser.kwargs.get("bytesize"), 8)
         self.assertEqual(ser.kwargs.get("stopbits"), 1)
+        self.assertFalse(ser.kwargs.get("rtscts"))
+        self.assertFalse(ser.kwargs.get("dsrdtr"))
+        self.assertFalse(ser.kwargs.get("xonxoff"))
         # Same open as identify: DTR idle HIGH (False) before open, no reset pulse.
         dtr_before = [event for event in ser.events if event[0] == "dtr" and event[2] is False]
         opens = [event for event in ser.events if event[0] == "open"]
@@ -453,6 +456,9 @@ class PingRecheckTests(FakeSerialTests):
         self.assertEqual(_written(), [b"*OPC?\n"])
         self.assertNotIn(b"*IDN?\n", _written())
         self.assertEqual(FakeSerial.instances[0].kwargs.get("baudrate"), 115200)
+        self.assertTrue(FakeSerial.instances[0].kwargs.get("rtscts"))
+        self.assertFalse(FakeSerial.instances[0].kwargs.get("dsrdtr"))
+        self.assertFalse(FakeSerial.instances[0].kwargs.get("xonxoff"))
         self.assertIn(PING_OK_LOG, _logged(app._log_cont))
         self.assertNotIn(PING_FAIL_LOG, _logged(app._log_cont))
 
@@ -478,7 +484,7 @@ class PingRecheckTests(FakeSerialTests):
         self.assertIsNone(row[5])
         self.assertNotIn("COM8", app._identified_device_by_port)
         self.assertEqual(
-            _written(), [b"*OPC?\n"] + [b"*IDN?\n", b"SYST:LOC\n"] * 5
+            _written(), [b"*OPC?\n"] + [b"*IDN?\n", b"SYST:LOC\n"] * 4
         )
         self.assertIn(PING_FAIL_LOG, _logged(app._log_cont))
         column = app._driver_or_device_column(
