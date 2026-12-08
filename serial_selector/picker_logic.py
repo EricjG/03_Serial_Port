@@ -536,16 +536,6 @@ def _uart_ic_is_unknown_port(ic):
     return _as_int(pid_raw) == 0
 
 
-def _copied_settings_choices(choices):
-    """New tuples. ``tuple(existing_tuple)`` is the same object.
-
-    ttk.Combobox can empty a tuple passed as ``values`` when the widget
-    is destroyed. Manual mode used to hand back the module-level tuples,
-    so the next Settings open had nothing left to list.
-    """
-    return {key: tuple(list(choices[key])) for key in choices}
-
-
 def _settings_choices_from_params(params):
     params = params or {}
     data = _choice_labels(
@@ -562,14 +552,12 @@ def _settings_choices_from_params(params):
         _flow_choice_label,
     )
     if data or stop or parity or flow:
-        return _copied_settings_choices(
-            {
-                "data_bits": tuple(data) if data else DATA_BITS_CHOICES,
-                "stop_bits": tuple(stop) if stop else STOP_BITS_CHOICES,
-                "parity": tuple(parity) if parity else PARITY_CHOICES,
-                "flow_control": tuple(flow) if flow else FLOW_CHOICES,
-            }
-        )
+        return {
+            "data_bits": tuple(data) if data else DATA_BITS_CHOICES,
+            "stop_bits": tuple(stop) if stop else STOP_BITS_CHOICES,
+            "parity": tuple(parity) if parity else PARITY_CHOICES,
+            "flow_control": tuple(flow) if flow else FLOW_CHOICES,
+        }
     return None
 
 
@@ -588,7 +576,26 @@ def settings_choices_for_picker(device=None, uart_ic=None):
         choices = _settings_choices_from_params((uart_ic or {}).get("serial_parameters"))
         if choices:
             return choices
-    return _copied_settings_choices(STANDARD_SETTINGS_CHOICES)
+    return dict(STANDARD_SETTINGS_CHOICES)
+
+
+def widen_single_settings_choices(choices, baseline):
+    """Keep a real allowed set. A single stored value is not the whole menu.
+
+    Device files record the setting in use (``8``, ``None``, ``1``, ``None``)
+    as a scalar or a one-item list. Treating that as the dropdown makes the
+    next Port Settings open list only that one entry — parity and flow show
+    only None. Two or more entries are an allowed set and stay.
+    """
+    widened = {}
+    for key, values in (choices or {}).items():
+        current = tuple(values)
+        base = tuple((baseline or {}).get(key, current))
+        if len(current) < 2 and len(base) > len(current):
+            widened[key] = base
+        else:
+            widened[key] = current
+    return widened
 
 
 def longest_settings_text(

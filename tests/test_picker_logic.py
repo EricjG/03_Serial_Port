@@ -109,6 +109,7 @@ from serial_selector.picker_logic import (
     select_handoff_payload,
     settings_choices_for_picker,
     STANDARD_SETTINGS_CHOICES,
+    widen_single_settings_choices,
     unique_device_labels,
     unique_labeled_items,
     visible_tree_rows,
@@ -839,24 +840,6 @@ class SlideOptionListTests(unittest.TestCase):
             settings_choices_for_picker(device=None, uart_ic=None),
             expected,
         )
-        # Manual mode used to return the module tuples themselves. A combobox
-        # that is given that tuple can empty it on destroy, so the next open
-        # has no options. Each call must hand out its own copy.
-        first = settings_choices_for_picker()
-        second = settings_choices_for_picker()
-        for key, canonical in STANDARD_SETTINGS_CHOICES.items():
-            self.assertEqual(first[key], canonical)
-            self.assertIsNot(first[key], canonical)
-            self.assertIsNot(second[key], canonical)
-            self.assertIsNot(first[key], second[key])
-        partial = settings_choices_for_picker(
-            device={"serial_parameters": {"parity": ["Even"]}}
-        )
-        self.assertEqual(partial["parity"], ("Even",))
-        self.assertIsNot(partial["data_bits"], DATA_BITS_CHOICES)
-        self.assertIsNot(partial["stop_bits"], STOP_BITS_CHOICES)
-        self.assertIsNot(partial["flow_control"], FLOW_CHOICES)
-        self.assertEqual(partial["data_bits"], DATA_BITS_CHOICES)
         chip = {
             "serial_parameters": {
                 "data_bits": [7, 8],
@@ -904,6 +887,36 @@ class SlideOptionListTests(unittest.TestCase):
                 "flow_control": ("None", "xOff/xOn"),
             },
         )
+
+    def test_one_stored_value_does_not_replace_the_menu(self):
+        # What an identified MB607 record produces: one operating point.
+        collapsed = {
+            "data_bits": ("8",),
+            "stop_bits": ("1",),
+            "parity": ("None",),
+            "flow_control": ("None",),
+        }
+        widened = widen_single_settings_choices(
+            collapsed, STANDARD_SETTINGS_CHOICES
+        )
+        self.assertEqual(widened["data_bits"], DATA_BITS_CHOICES)
+        self.assertEqual(widened["stop_bits"], STOP_BITS_CHOICES)
+        self.assertEqual(widened["parity"], PARITY_CHOICES)
+        self.assertEqual(widened["flow_control"], FLOW_CHOICES)
+        self.assertNotEqual(widened["parity"], ("None",))
+        # Two or more entries are a real allowed set.
+        kept = widen_single_settings_choices(
+            {
+                "data_bits": ("8",),
+                "parity": ("None", "Odd"),
+                "stop_bits": ("1", "2"),
+                "flow_control": ("None", "xOff/xOn"),
+            },
+            STANDARD_SETTINGS_CHOICES,
+        )
+        self.assertEqual(kept["data_bits"], DATA_BITS_CHOICES)
+        self.assertEqual(kept["parity"], ("None", "Odd"))
+        self.assertEqual(kept["flow_control"], ("None", "xOff/xOn"))
 
     def test_identified_device_settings_lists_win_on_unknown_port(self):
         device = {

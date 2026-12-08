@@ -166,6 +166,22 @@ _PROBE = textwrap.dedent(
     ) != (before[0], before[2], before[3]):
         failures.append("Select changed a field other than parity")
 
+    def fake_open(port):
+        app._open_serial = object()
+        app._held_port = port
+        return True
+
+    app._reopen_held = fake_open
+    app._release_serial = lambda: None
+    app._open_port_now("COM3")
+    root.update()
+    app._close_held_port("COM3")
+    root.update()
+    if app._port_row("COM3")[0] != "Available":
+        failures.append(
+            f"manual close status {app._port_row('COM3')[0]!r} != 'Available'"
+        )
+
     opened = check_lists("manual second open", MANUAL)
     if opened is not None:
         _win, grouped = opened
@@ -195,7 +211,8 @@ _PROBE = textwrap.dedent(
     DEVICE = {
         "data": ["8", "7"],
         "parity": ["None", "Even"],
-        "stop": ["1"],
+        # One stored stop bit is not the whole menu.
+        "stop": ["1", "2"],
         "flow": ["None", "RTS/CTS"],
     }
     for tag in ("device first open", "device second open"):
@@ -206,6 +223,24 @@ _PROBE = textwrap.dedent(
         if grouped["parity"][0].get() != "Even":
             failures.append(f"{tag} dropped parity {grouped['parity'][0].get()!r}")
         close_dialog(_win)
+
+    # The shipped device records store one operating point. That must not
+    # turn every Settings dropdown into a single None after the next open.
+    app._identified_device_by_port = {
+        "COM3": {
+            "manufacturer": "MUX Wiring",
+            "model": "MB607",
+            "serial_parameters": {
+                "data_bits": [8],
+                "stop_bits": [1],
+                "parity": ["None"],
+                "flow_control": ["None"],
+            },
+        }
+    }
+    opened = check_lists("single stored value still has full menus", MANUAL)
+    if opened is not None:
+        close_dialog(opened[0])
 
     from serial_selector.picker_logic import (
         DATA_BITS_CHOICES,
