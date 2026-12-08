@@ -137,23 +137,176 @@ def widget_is_disabled(widget):
     return str(state) == str(tk.DISABLED)
 
 
-def clamp_tooltip_origin(x, y, width, height, screen_w, screen_h):
-    """Keep the tip rectangle on screen. ``x, y`` are the preferred top-left."""
+def clamp_tooltip_origin(
+    x, y, width, height, screen_w, screen_h, origin_x=0, origin_y=0
+):
+    """Keep the tip inside one screen rectangle.
+
+    The rectangle's top-left is ``(origin_x, origin_y)`` and its size is
+    ``screen_w`` by ``screen_h``. Origins may be negative: a monitor to the
+    left of or above the primary is a real place, not off-screen. The
+    five-argument form is the primary monitor at (0, 0).
+    """
     width = max(int(width), 1)
     height = max(int(height), 1)
     screen_w = max(int(screen_w), 1)
     screen_h = max(int(screen_h), 1)
+    left = int(origin_x)
+    top = int(origin_y)
+    right = left + screen_w
+    bottom = top + screen_h
     x = int(x)
     y = int(y)
-    if x + width > screen_w:
-        x = screen_w - width
-    if y + height > screen_h:
-        y = screen_h - height
-    if x < 0:
-        x = 0
-    if y < 0:
-        y = 0
+    if x + width > right:
+        x = right - width
+    if y + height > bottom:
+        y = bottom - height
+    if x < left:
+        x = left
+    if y < top:
+        y = top
     return x, y
+
+
+def monitor_containing_point(x, y, monitors):
+    """``(left, top, width, height)`` of the monitor that contains the point.
+
+    ``monitors`` uses the same tuple shape. The first match wins. A point on
+    a shared edge belongs to the earlier monitor. Returns None when the
+    point misses every monitor.
+    """
+    try:
+        px, py = int(x), int(y)
+    except (TypeError, ValueError):
+        return None
+    for monitor in monitors or ():
+        try:
+            left, top, width, height = (int(part) for part in monitor)
+        except (TypeError, ValueError):
+            continue
+        if width <= 0 or height <= 0:
+            continue
+        if left <= px < left + width and top <= py < top + height:
+            return (left, top, width, height)
+    return None
+
+
+def windows_monitor_rect(x, y):
+    """Work area of the Windows monitor under ``(x, y)``, or None.
+
+    Uses MonitorFromPoint and GetMonitorInfo. Coordinates may be negative.
+    Not used off Windows, and None when ctypes or the call fails.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except ImportError:
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        MONITOR_DEFAULTTONEAREST = 2
+
+        class RECT(ctypes.Structure):
+            _fields_ = [
+                ("left", wintypes.LONG),
+                ("top", wintypes.LONG),
+                ("right", wintypes.LONG),
+                ("bottom", wintypes.LONG),
+            ]
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", RECT),
+                ("rcWork", RECT),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        user32.MonitorFromPoint.restype = ctypes.c_void_p
+        user32.GetMonitorInfoW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(MONITORINFO),
+        ]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        monitor = user32.MonitorFromPoint(
+            wintypes.POINT(int(x), int(y)), MONITOR_DEFAULTTONEAREST
+        )
+        if not monitor:
+            return None
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return None
+        rect = info.rcMonitor
+        width = int(rect.right) - int(rect.left)
+        height = int(rect.bottom) - int(rect.top)
+        if width <= 0 or height <= 0:
+            return None
+        return (int(rect.left), int(rect.top), width, height)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
+def virtual_screen_rect(widget):
+    """Virtual desktop ``(left, top, width, height)``, primary as a last resort.
+
+    Tk's vroot covers every monitor, including ones with a negative origin.
+    On Windows, GetSystemMetrics SM_XVIRTUALSCREEN and its siblings are the
+    fallback when vroot is missing. The primary ``winfo_screenwidth`` rectangle
+    is only used when nothing else is available.
+    """
+    if widget is not None:
+        try:
+            left = int(widget.winfo_vrootx())
+            top = int(widget.winfo_vrooty())
+            width = int(widget.winfo_vrootwidth())
+            height = int(widget.winfo_vrootheight())
+            if width > 0 and height > 0:
+                return (left, top, width, height)
+        except (tk.TclError, TypeError, ValueError, AttributeError):
+            pass
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            left = int(user32.GetSystemMetrics(76))  # SM_XVIRTUALSCREEN
+            top = int(user32.GetSystemMetrics(77))  # SM_YVIRTUALSCREEN
+            width = int(user32.GetSystemMetrics(78))  # SM_CXVIRTUALSCREEN
+            height = int(user32.GetSystemMetrics(79))  # SM_CYVIRTUALSCREEN
+            if width > 0 and height > 0:
+                return (left, top, width, height)
+        except (AttributeError, OSError, TypeError, ValueError):
+            pass
+    if widget is not None:
+        try:
+            return (
+                0,
+                0,
+                max(int(widget.winfo_screenwidth()), 1),
+                max(int(widget.winfo_screenheight()), 1),
+            )
+        except (tk.TclError, TypeError, ValueError, AttributeError):
+            pass
+    return (0, 0, 1, 1)
+
+
+def screen_rect_for_point(widget, x, y, monitors=None):
+    """Screen rectangle that should contain a tip or popup at this point.
+
+    Prefers the Windows monitor under the point, then a caller-supplied
+    monitor list, then the virtual desktop.
+    """
+    found = windows_monitor_rect(x, y)
+    if found is not None:
+        return found
+    found = monitor_containing_point(x, y, monitors)
+    if found is not None:
+        return found
+    return virtual_screen_rect(widget)
 
 
 def _same_widget(left, right):
@@ -339,15 +492,15 @@ class Tooltip:
         if self._pointer is not None:
             return self._pointer()
         try:
-            x = int(self.widget.winfo_pointerx())
-            y = int(self.widget.winfo_pointery())
+            # Negative is a monitor left of or above the primary, not a miss.
+            return (
+                int(self.widget.winfo_pointerx()),
+                int(self.widget.winfo_pointery()),
+            )
         except (tk.TclError, TypeError, ValueError):
-            x = y = -1
-        if x >= 0 and y >= 0:
-            return x, y
-        if self._hover_xy is not None:
-            return self._hover_xy
-        return 0, 0
+            if self._hover_xy is not None:
+                return self._hover_xy
+            return 0, 0
 
     def _raise_tip(self, tip):
         """Keep the tip above its window, including the borderless settings popup."""
@@ -459,13 +612,18 @@ class Tooltip:
             tip.update_idletasks()
             _no_activate(tip)
             origin_x, origin_y = self._pointer_xy()
+            left, top, screen_w, screen_h = screen_rect_for_point(
+                tip, origin_x, origin_y
+            )
             x, y = clamp_tooltip_origin(
                 origin_x + TOOLTIP_OFFSET_X,
                 origin_y + TOOLTIP_OFFSET_Y,
                 tip.winfo_reqwidth(),
                 tip.winfo_reqheight(),
-                tip.winfo_screenwidth(),
-                tip.winfo_screenheight(),
+                screen_w,
+                screen_h,
+                origin_x=left,
+                origin_y=top,
             )
             tip.geometry(f"+{x}+{y}")
             tip.deiconify()

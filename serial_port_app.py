@@ -133,11 +133,18 @@ from serial_selector.picker_logic import (
     record_identify_success,
     select_handoff_payload,
     settings_choices_for_picker,
+    widen_single_settings_choices,
     ui_settings_from_device,
     unique_device_labels,
     visible_tree_rows,
 )
-from serial_selector.tooltips import POPUP_FIELD_TOOLTIPS, TOOLTIPS, bind_tooltip
+from serial_selector.tooltips import (
+    POPUP_FIELD_TOOLTIPS,
+    TOOLTIPS,
+    bind_tooltip,
+    clamp_tooltip_origin,
+    screen_rect_for_point,
+)
 
 SELECTOR_SETTINGS_JSON = "selector_settings.json"
 
@@ -442,6 +449,14 @@ def _center_over_master(win, master):
             master.winfo_height(),
             width,
             height,
+        )
+        left, top, sw, sh = screen_rect_for_point(
+            master,
+            master.winfo_rootx() + max(master.winfo_width(), 1) // 2,
+            master.winfo_rooty() + max(master.winfo_height(), 1) // 2,
+        )
+        px, py = clamp_tooltip_origin(
+            px, py, width, height, sw, sh, origin_x=left, origin_y=top
         )
         win.geometry(f"+{px}+{py}")
     except tk.TclError:
@@ -2450,9 +2465,16 @@ class SerialPortApp:
             row = self._port_row(port) if hasattr(self, "port_data") else None
             vendor_id = row[2] if row else None
             uart_ic = match_uart_ic(self._uart_ic_list(), vendor_id)
-        return settings_choices_for_picker(
+        choices = settings_choices_for_picker(
             device=info or identified, uart_ic=uart_ic
         )
+        # One stored value (parity None, data 8, …) is the setting in use,
+        # not the menu. The full slide or Unknown Port list stays available.
+        baseline = settings_choices_for_picker(
+            device=None,
+            uart_ic=uart_ic if is_unknown_uart_ic(uart_ic) else None,
+        )
+        return widen_single_settings_choices(choices, baseline)
 
     def _refresh_baud_dropdown(self, device=None, *, apply_default=False, snap=False):
         combo = getattr(self, "settings_baud_combo", None)
@@ -3811,12 +3833,9 @@ class SerialPortApp:
         for index, (label, key) in enumerate(SETTINGS_DIALOG_FIELDS):
             row, col = divmod(index, 2)
             padx = (0, UI_GROUP_GAP) if col == 0 else (0, 0)
-            shown = choices[key]
+            shown = [str(item) for item in choices[key]]
             if key == "flow_control":
-                shown = flow_menu_values(shown)
-            # New list every open. A shared tuple (manual-mode slide lists)
-            # is cleared by some Tk builds when the popup combobox is destroyed.
-            shown = list(shown)
+                shown = [str(item) for item in flow_menu_values(shown)]
             cell, combo = labeled_combo(white, label, vars_by_key[key], shown)
             cell.grid(
                 row=row, column=col, sticky="nw", padx=padx, pady=(0, UI_GAP)

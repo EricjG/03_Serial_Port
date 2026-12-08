@@ -532,6 +532,53 @@ class TooltipCopyTests(unittest.TestCase):
         self.assertEqual(clamp_tooltip_origin(-5, -8, 40, 20, 800, 600), (0, 0))
         self.assertEqual(clamp_tooltip_origin(900, 900, 40, 20, 800, 600), (760, 580))
 
+    def test_clamp_stays_on_the_monitor_that_holds_the_pointer(self):
+        from serial_selector.tooltips import (
+            clamp_tooltip_origin,
+            monitor_containing_point,
+        )
+
+        # Laptop primary plus a monitor to its right, and one to its left.
+        monitors = (
+            (0, 0, 1920, 1080),
+            (1920, 0, 1920, 1080),
+            (-1920, 0, 1920, 1080),
+        )
+        self.assertEqual(monitor_containing_point(100, 100, monitors), monitors[0])
+        self.assertEqual(monitor_containing_point(2000, 400, monitors), monitors[1])
+        self.assertEqual(monitor_containing_point(-100, 80, monitors), monitors[2])
+        self.assertIsNone(monitor_containing_point(5000, 5000, monitors))
+
+        # Pointer on the right monitor must not snap to the laptop's right edge.
+        right = monitors[1]
+        self.assertEqual(
+            clamp_tooltip_origin(
+                2100, 400, 200, 40, right[2], right[3], origin_x=right[0], origin_y=right[1]
+            ),
+            (2100, 400),
+        )
+        self.assertEqual(
+            clamp_tooltip_origin(
+                3700, 400, 200, 40, right[2], right[3], origin_x=right[0], origin_y=right[1]
+            ),
+            (1920 + 1920 - 200, 400),
+        )
+        # Pointer on the left monitor keeps a negative x. The old clamp
+        # forced that to 0, which is the laptop's left edge.
+        left = monitors[2]
+        self.assertEqual(
+            clamp_tooltip_origin(
+                -100, 80, 40, 20, left[2], left[3], origin_x=left[0], origin_y=left[1]
+            ),
+            (-100, 80),
+        )
+        self.assertEqual(
+            clamp_tooltip_origin(
+                -2000, -10, 40, 30, left[2], left[3], origin_x=left[0], origin_y=left[1]
+            ),
+            (-1920, 0),
+        )
+
     def test_only_the_open_button_shows_while_disabled(self):
         from serial_selector.tooltips import SHOW_WHEN_DISABLED
 

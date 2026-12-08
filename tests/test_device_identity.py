@@ -2293,15 +2293,15 @@ class DevicePickAndHandoffTests(unittest.TestCase):
         app._identified_device_by_port = {"COM99": device}
         app.serial_ports, _error = load_serial_ports_file(str(ROOT / "data" / "serial_ports.json"))
         app.devices_info = {"devices": []}
-        self.assertEqual(
-            app._settings_choices_for_current_port(),
-            {
-                "data_bits": ("8",),
-                "stop_bits": ("1",),
-                "parity": ("None",),
-                "flow_control": ("None", "xOff/xOn"),
-            },
-        )
+        # A one-entry field is the value in use, not the menu. Parity stored
+        # as only None must not be the whole dropdown. A two-entry flow list
+        # is a real allowed set and stays.
+        choices = app._settings_choices_for_current_port()
+        self.assertEqual(choices["data_bits"], DATA_BITS_CHOICES)
+        self.assertEqual(choices["stop_bits"], STOP_BITS_CHOICES)
+        self.assertEqual(choices["parity"], PARITY_CHOICES)
+        self.assertEqual(choices["flow_control"], ("None", "xOff/xOn"))
+        self.assertNotEqual(list(choices["parity"]), ["None"])
 
 
 def _header_app(*, in_use=False, scan_ports=False, scan_devices=False):
