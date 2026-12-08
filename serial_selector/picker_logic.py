@@ -536,6 +536,16 @@ def _uart_ic_is_unknown_port(ic):
     return _as_int(pid_raw) == 0
 
 
+def _copied_settings_choices(choices):
+    """New tuples. ``tuple(existing_tuple)`` is the same object.
+
+    ttk.Combobox can empty a tuple passed as ``values`` when the widget
+    is destroyed. Manual mode used to hand back the module-level tuples,
+    so the next Settings open had nothing left to list.
+    """
+    return {key: tuple(list(choices[key])) for key in choices}
+
+
 def _settings_choices_from_params(params):
     params = params or {}
     data = _choice_labels(
@@ -552,12 +562,14 @@ def _settings_choices_from_params(params):
         _flow_choice_label,
     )
     if data or stop or parity or flow:
-        return {
-            "data_bits": tuple(data) if data else DATA_BITS_CHOICES,
-            "stop_bits": tuple(stop) if stop else STOP_BITS_CHOICES,
-            "parity": tuple(parity) if parity else PARITY_CHOICES,
-            "flow_control": tuple(flow) if flow else FLOW_CHOICES,
-        }
+        return _copied_settings_choices(
+            {
+                "data_bits": tuple(data) if data else DATA_BITS_CHOICES,
+                "stop_bits": tuple(stop) if stop else STOP_BITS_CHOICES,
+                "parity": tuple(parity) if parity else PARITY_CHOICES,
+                "flow_control": tuple(flow) if flow else FLOW_CHOICES,
+            }
+        )
     return None
 
 
@@ -576,7 +588,7 @@ def settings_choices_for_picker(device=None, uart_ic=None):
         choices = _settings_choices_from_params((uart_ic or {}).get("serial_parameters"))
         if choices:
             return choices
-    return dict(STANDARD_SETTINGS_CHOICES)
+    return _copied_settings_choices(STANDARD_SETTINGS_CHOICES)
 
 
 def longest_settings_text(
