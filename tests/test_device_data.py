@@ -703,14 +703,14 @@ class DeviceColumnTests(unittest.TestCase):
         self.assertEqual(pulse["reset_state"], "Low")
         self.assertEqual(pulse["pulse_ms"], 100)
         self.assertEqual(pulse["expect"], "Press CR key for command Debug Mode")
-        self.assertEqual(pulse["timeout_ms"], 500)
+        self.assertEqual(pulse["timeout_ms"], 1000)
         self.assertEqual(mb607["sequence"]["hw_init"]["pass"]["expect"], "Enter Command")
-        self.assertEqual(mb607["sequence"]["hw_init"]["pass"]["timeout_ms"], 500)
+        self.assertEqual(mb607["sequence"]["hw_init"]["pass"]["timeout_ms"], 1000)
         self.assertEqual(mb607["sequence"]["hw_init"]["retries"], 0)
         self.assertEqual(mb607["sequence"]["identify"]["retries"], 0)
         self.assertEqual(
             mb607["sequence"]["identify"]["steps"],
-            [{"send": "I\r", "pause_ms": 250}],
+            [{"send": "I\r", "pause_ms": 500}],
         )
 
     def test_ttl_level_to_pyserial_high_low(self):
