@@ -22,7 +22,7 @@
         "power_on": null,
         "hw_init": {
           "steps": [
-            {"send": "AT\r", "pause_ms": 500}
+            {"send": "AT\r", "pause_ms": 250}
           ],
           "pass": {},
           "retries": 0,
@@ -30,7 +30,7 @@
         },
         "identify": {
           "steps": [
-            {"send": "AT+GMM\r", "pause_ms": 500}
+            {"send": "AT+GMM\r", "pause_ms": 250}
           ],
           "pass": {
             "regex": "SIMCOM_(?P<model>SIM7080)"
@@ -77,20 +77,20 @@
               "reset_state": "Low",
               "pulse_ms": 100,
               "expect": "Press CR key for command Debug Mode",
-              "timeout_ms": 1000
+              "timeout_ms": 500
             },
             {"pause_ms": 10},
             {"send": "\r", "pause_ms": 10},
             {"send": "debug\r", "pause_ms": 10},
             {"send": "\r", "pause_ms": 100}
           ],
-          "pass": {"expect": "Enter Command", "timeout_ms": 1000},
+          "pass": {"expect": "Enter Command", "timeout_ms": 500},
           "retries": 0,
           "on_fail": "stop"
         },
         "identify": {
           "steps": [
-            {"send": "I\r", "pause_ms": 500}
+            {"send": "I\r", "pause_ms": 250}
           ],
           "pass": {
             "regex": "RevP(?P<revision>\\d+\\.\\d+)\\s+(?P<date>\\d+/\\d+/\\d+)"
@@ -136,7 +136,7 @@
         "power_on": null,
         "hw_init": {
           "steps": [
-            {"pause_ms": 500}
+            {"pause_ms": 250}
           ],
           "pass": {},
           "retries": 0,
@@ -144,7 +144,7 @@
         },
         "identify": {
           "steps": [
-            {"send": "*IDN?\n", "pause_ms": 500}
+            {"send": "*IDN?\n", "pause_ms": 250}
           ],
           "pass": {
             "regex": "(?:HAMEG|Rohde & Schwarz|R&S)\\s*,\\s*HMP4040(?!\\w)"
@@ -194,7 +194,7 @@
         "power_on": null,
         "hw_init": {
           "steps": [
-            {"send": "", "pause_ms": 500}
+            {"send": "", "pause_ms": 250}
           ],
           "pass": {},
           "retries": 0,
@@ -202,7 +202,7 @@
         },
         "identify": {
           "steps": [
-            {"send": "", "pause_ms": 500}
+            {"send": "", "pause_ms": 250}
           ],
           "pass": {
             "regex": ""

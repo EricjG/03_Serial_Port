@@ -669,31 +669,31 @@ class DeviceColumnTests(unittest.TestCase):
         self.assertIsNone(sim["sequence"]["power_off"])
         self.assertEqual(
             sim["sequence"]["hw_init"]["steps"],
-            [{"send": "AT\r", "pause_ms": 500}],
+            [{"send": "AT\r", "pause_ms": 250}],
         )
         self.assertEqual(sim["sequence"]["hw_init"]["retries"], 0)
         self.assertEqual(
             sim["sequence"]["identify"]["steps"],
-            [{"send": "AT+GMM\r", "pause_ms": 500}],
+            [{"send": "AT+GMM\r", "pause_ms": 250}],
         )
         self.assertEqual(
             sim["sequence"]["identify"]["pass"]["regex"],
             "SIMCOM_(?P<model>SIM7080)",
         )
         hmp = by_model["HMP4040"]
-        self.assertEqual(hmp["sequence"]["hw_init"]["steps"], [{"pause_ms": 500}])
+        self.assertEqual(hmp["sequence"]["hw_init"]["steps"], [{"pause_ms": 250}])
         self.assertEqual(
             hmp["sequence"]["identify"]["steps"],
-            [{"send": "*IDN?\n", "pause_ms": 500}],
+            [{"send": "*IDN?\n", "pause_ms": 250}],
         )
         swoom = by_model["S-Woom32"]
         self.assertEqual(
             swoom["sequence"]["hw_init"]["steps"],
-            [{"send": "", "pause_ms": 500}],
+            [{"send": "", "pause_ms": 250}],
         )
         self.assertEqual(
             swoom["sequence"]["identify"]["steps"],
-            [{"send": "", "pause_ms": 500}],
+            [{"send": "", "pause_ms": 250}],
         )
         self.assertEqual(swoom["sequence"]["identify"]["pass"]["regex"], "")
         mb607 = by_model["MB607"]
@@ -703,14 +703,14 @@ class DeviceColumnTests(unittest.TestCase):
         self.assertEqual(pulse["reset_state"], "Low")
         self.assertEqual(pulse["pulse_ms"], 100)
         self.assertEqual(pulse["expect"], "Press CR key for command Debug Mode")
-        self.assertEqual(pulse["timeout_ms"], 1000)
+        self.assertEqual(pulse["timeout_ms"], 500)
         self.assertEqual(mb607["sequence"]["hw_init"]["pass"]["expect"], "Enter Command")
-        self.assertEqual(mb607["sequence"]["hw_init"]["pass"]["timeout_ms"], 1000)
+        self.assertEqual(mb607["sequence"]["hw_init"]["pass"]["timeout_ms"], 500)
         self.assertEqual(mb607["sequence"]["hw_init"]["retries"], 0)
         self.assertEqual(mb607["sequence"]["identify"]["retries"], 0)
         self.assertEqual(
             mb607["sequence"]["identify"]["steps"],
-            [{"send": "I\r", "pause_ms": 500}],
+            [{"send": "I\r", "pause_ms": 250}],
         )
 
     def test_ttl_level_to_pyserial_high_low(self):
