@@ -635,8 +635,9 @@ class DeviceColumnTests(unittest.TestCase):
         self.assertEqual(hmp["controllers"], [])
         self.assertEqual(
             hmp["serial_parameters"]["baud_rates"],
-            [115200, 9600, 19200, 38400, 57600],
+            [115200, 38400, 19200, 9600],
         )
+        self.assertEqual(hmp["serial_parameters"]["flow_control"], "RTS/CTS")
         self.assertEqual(hmp["manufacturer"], "R&S")
         self.assertEqual(hmp["short_description"], "4-CHN Power Supply")
         self.assertEqual(

@@ -364,7 +364,7 @@ class VendorIdMatchTests(unittest.TestCase):
             ],
             [
                 ("MB607", [460800, 115200]),
-                ("HMP4040", [115200, 9600, 19200, 38400, 57600]),
+                ("HMP4040", [115200, 38400, 19200, 9600]),
             ],
         )
         self.assertEqual(
@@ -384,6 +384,11 @@ class VendorIdMatchTests(unittest.TestCase):
         """RS-232: the port VID is the adapter's, or none. No Hameg USB id."""
         hmp = _device_by_model("HMP4040")
         self.assertEqual(hmp["controllers"], [])
+        self.assertEqual(hmp["serial_parameters"]["flow_control"], "RTS/CTS")
+        self.assertEqual(
+            hmp["serial_parameters"]["baud_rates"],
+            [115200, 38400, 19200, 9600],
+        )
         self.assertEqual(
             [d["model"] for d in _devices_for_vid("9999")],
             ["HMP4040"],
@@ -719,6 +724,9 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
         )
         for inst in FakeSerial.instances:
             self.assertEqual(inst.written, [b"*IDN?\n", HMP4040_POWER_OFF])
+            self.assertTrue(inst.kwargs.get("rtscts"))
+            self.assertFalse(inst.kwargs.get("dsrdtr"))
+            self.assertFalse(inst.kwargs.get("xonxoff"))
 
     def test_hmp4040_real_idn_identifies_on_a_port_with_no_hameg_vid(self):
         FakeSerial.response = b"HAMEG,HMP4040,023226339,HW50020001/SW2.51\n"
@@ -726,6 +734,9 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
         self.assertEqual(label, "R&S HMP4040")
         self.assertEqual(baud, 115200)
         self.assertEqual(FakeSerial.instances[0].kwargs.get("baudrate"), 115200)
+        self.assertTrue(FakeSerial.instances[0].kwargs.get("rtscts"))
+        self.assertFalse(FakeSerial.instances[0].kwargs.get("dsrdtr"))
+        self.assertFalse(FakeSerial.instances[0].kwargs.get("xonxoff"))
         self.assertEqual(
             FakeSerial.instances[0].written, [b"*IDN?\n", HMP4040_POWER_OFF]
         )
@@ -3149,7 +3160,7 @@ class BaudPairedDeviceDropdownTests(unittest.TestCase):
         app.device_definitions = _load_definitions()
         app._rebuild_device_entries()
         labels = [row[0] for row in app._device_entries]
-        self.assertEqual(len(labels), 9)
+        self.assertEqual(len(labels), 8)
         self.assertEqual(
             [label for label in labels if "MB607" in label],
             [
@@ -3160,11 +3171,10 @@ class BaudPairedDeviceDropdownTests(unittest.TestCase):
         self.assertEqual(
             [label for label in labels if "HMP4040" in label],
             [
-                "R&S  HMP4040  115,200 Baud  (8 - None - 1 - None)",
-                "R&S  HMP4040  9,600 Baud  (8 - None - 1 - None)",
-                "R&S  HMP4040  19,200 Baud  (8 - None - 1 - None)",
-                "R&S  HMP4040  38,400 Baud  (8 - None - 1 - None)",
-                "R&S  HMP4040  57,600 Baud  (8 - None - 1 - None)",
+                "R&S  HMP4040  115,200 Baud  (8 - None - 1 - RTS/CTS)",
+                "R&S  HMP4040  38,400 Baud  (8 - None - 1 - RTS/CTS)",
+                "R&S  HMP4040  19,200 Baud  (8 - None - 1 - RTS/CTS)",
+                "R&S  HMP4040  9,600 Baud  (8 - None - 1 - RTS/CTS)",
             ],
         )
         self.assertIn(
@@ -3242,7 +3252,7 @@ class BaudPairedDeviceDropdownTests(unittest.TestCase):
         app.settings_flow_var.set.assert_not_called()
         app._refresh_baud_dropdown.assert_called_with(device, apply_default=False)
 
-    def test_scan_opens_each_baud_with_its_settings_and_no_flow(self):
+    def test_scan_opens_each_baud_with_its_settings_and_flow(self):
         device = _mb607_params(
             data_bits=[8, 7],
             parity=["None", "Even"],
@@ -3280,10 +3290,12 @@ class BaudPairedDeviceDropdownTests(unittest.TestCase):
         self.assertEqual(second.kwargs.get("bytesize"), 7)
         self.assertEqual(second.kwargs.get("parity"), "E")
         self.assertEqual(second.kwargs.get("stopbits"), 2)
-        for item in (first, second):
-            self.assertNotIn("rtscts", item.kwargs)
-            self.assertNotIn("dsrdtr", item.kwargs)
-            self.assertNotIn("xonxoff", item.kwargs)
+        self.assertFalse(first.kwargs.get("rtscts"))
+        self.assertFalse(first.kwargs.get("dsrdtr"))
+        self.assertFalse(first.kwargs.get("xonxoff"))
+        self.assertTrue(second.kwargs.get("rtscts"))
+        self.assertFalse(second.kwargs.get("dsrdtr"))
+        self.assertFalse(second.kwargs.get("xonxoff"))
 
 
 class _TextVar:

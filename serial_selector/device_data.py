@@ -332,7 +332,8 @@ def serial_profiles(device):
     Explicit baud_rates pair by index with data/parity/stop/flow. A scalar or
     a one-item list is shared by every baud. An empty baud list falls back to
     the standard rates, still sharing one settings set (scan's old behavior).
-    Flow is included for the UI and Port Status; scan probes do not apply it.
+    Flow is included for the UI, Port Status, and the identify/ping/power_off
+    open (RTS/CTS sets rtscts).
     """
     params = {}
     if isinstance(device, dict) and isinstance(device.get("serial_parameters"), dict):

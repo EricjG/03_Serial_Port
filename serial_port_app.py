@@ -4600,9 +4600,10 @@ class SerialPortApp:
     def _run_ping(self, port, device, baud):
         """Open with the device's serial parameters and run sequence.ping only.
 
-        Same open as identify (open_serial_idle_dtr): DTR is driven to idle
-        HIGH before and after open, and is not pulsed low. Returns True when
-        the ping block passes.
+        Same open as identify (open_serial_idle_dtr): the device's flow
+        control is applied (RTS/CTS sets rtscts), and DTR is driven to idle
+        HIGH before and after open unless DTR is the handshake line. DTR is
+        not pulsed low. Returns True when the ping block passes.
         """
         sequence = device.get("sequence") if isinstance(device, dict) else None
         ping = sequence.get("ping") if isinstance(sequence, dict) else None
@@ -4613,7 +4614,6 @@ class SerialPortApp:
             return False
         profile = self._open_profile(device, baudrate)
         try:
-            # No flow kwargs: a recheck opens like a scan probe (FR-12).
             with open_serial_idle_dtr(
                 port,
                 baudrate=baudrate,
@@ -4621,6 +4621,7 @@ class SerialPortApp:
                 stopbits=profile.get("stopbits", 1),
                 bytesize=profile.get("bytesize", 8),
                 timeout=2,
+                **serial_flow_kwargs(profile.get("flow_control", "None")),
             ) as ser:
                 ok, _buf, _error, _match = run_sequence_step(
                     ser, ping, port=port, log=self._step_log, sleep=time.sleep
@@ -4706,7 +4707,7 @@ class SerialPortApp:
                 self._show_identifying_device(device, port, baud)
                 try:
                     try:
-                        # Scan probes use the paired data/parity/stop and no flow (FR-12).
+                        # Scan probes use the paired data/parity/stop/flow.
                         with open_serial_idle_dtr(
                             port,
                             baudrate=baud,
@@ -4714,6 +4715,7 @@ class SerialPortApp:
                             stopbits=profile.get("stopbits", 1),
                             bytesize=profile.get("bytesize", 8),
                             timeout=2,
+                            **serial_flow_kwargs(profile.get("flow_control", "None")),
                         ) as ser:
                             match, reply, probe_error = self._probe_match(ser, device)
                             if probe_error:
