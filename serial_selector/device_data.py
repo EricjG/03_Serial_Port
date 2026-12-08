@@ -120,6 +120,17 @@ _DEVICE_FORMAT_KEYS = (
 RESET_LINES = ("DTR", "RTS")
 TTL_LEVELS = ("High", "Low")
 WAIT_FOR_POLL_S = 0.05
+# RTS/CTS makes ser.write wait until CTS is asserted. Probe commands are a
+# few bytes; this is the cap when the step has no longer budget of its own.
+# A missing write_timeout waits forever (device off, or a peer that never
+# drives CTS).
+WRITE_TIMEOUT_FLOOR_S = 0.25
+CTS_NOT_ASSERTED = "CTS not asserted"
+WRITE_TIMED_OUT = "Write timed out (CTS not asserted?)"
+# Mocked sleep returns in microseconds. That must not abort a wait. Only a
+# read that actually blocked (banner still arriving) trips the wall clock.
+_WALL_BUDGET_GRACE_S = 0.05
+_TIMEOUT_UNSET = object()
 
 
 class _BlankMissing(dict):
@@ -524,15 +535,171 @@ def matched_text(buffer, needle):
     return text[idx : idx + len(want)]
 
 
+def probe_write_timeout(read_timeout=None):
+    """Seconds a write may wait for CTS. Never infinite.
+
+    The floor is the small constant. A shorter read timeout (power_off)
+    wins, so closing cannot wait longer to write than it would to read.
+    """
+    floor = WRITE_TIMEOUT_FLOOR_S
+    try:
+        read = float(read_timeout)
+    except (TypeError, ValueError):
+        return floor
+    if read <= 0:
+        return floor
+    if read < floor:
+        return read
+    return floor
+
+
+def write_timeout_for_item(item):
+    """Write cap for one steps[] item: that item's budget, or the floor.
+
+    A pause or timeout shorter than the floor stays at the floor, so a 10 ms
+    pause cannot expire the write before the driver accepts a few bytes.
+    A longer item budget is the cap. The read loop has its own deadline.
+    """
+    ms = 0
+    if isinstance(item, dict):
+        for key in ("timeout_ms", "pause_ms"):
+            value = _as_int(item.get(key), 0) or 0
+            if value > ms:
+                ms = value
+    if ms <= 0:
+        return WRITE_TIMEOUT_FLOOR_S
+    return max(WRITE_TIMEOUT_FLOOR_S, ms / 1000.0)
+
+
+def _port_rtscts(ser):
+    """True when this open is using hardware RTS/CTS (or Full)."""
+    try:
+        return bool(ser.rtscts)
+    except Exception:
+        kwargs = getattr(ser, "kwargs", None)
+        if isinstance(kwargs, dict):
+            return bool(kwargs.get("rtscts"))
+        return False
+
+
+def _cts_asserted(ser):
+    """False only when the port reports CTS deasserted.
+
+    A double with no cts pin is treated as asserted. write_timeout still
+    bounds the write if the pin cannot be read.
+    """
+    try:
+        return bool(ser.cts)
+    except Exception:
+        return True
+
+
+def rtscts_blocked(ser):
+    """True when hardware flow is on and CTS is not asserted."""
+    return _port_rtscts(ser) and not _cts_asserted(ser)
+
+
+def _set_write_timeout(ser, seconds):
+    try:
+        ser.write_timeout = seconds
+    except Exception:
+        return
+
+
+def _write_or_timeout(ser, payload):
+    """None on success, WRITE_TIMED_OUT when the CTS wait expires."""
+    try:
+        ser.write(payload)
+    except Exception as exc:
+        if exc.__class__.__name__ != "SerialTimeoutException":
+            raise
+        return WRITE_TIMED_OUT
+    return None
+
+
+def _push_nonblocking(ser):
+    """Force a non-blocking read. Return the previous timeout to restore.
+
+    A positive port timeout makes pyserial ask for the whole count. On
+    Windows that ReadFile keeps going while a boot banner trickles in, so
+    one read runs long past timeout_ms. timeout 0 returns only the bytes
+    already buffered.
+    """
+    try:
+        current = ser.timeout
+    except Exception:
+        return _TIMEOUT_UNSET
+    if current == 0:
+        return _TIMEOUT_UNSET
+    try:
+        ser.timeout = 0
+    except Exception:
+        return _TIMEOUT_UNSET
+    return current
+
+
+def _pop_timeout(ser, saved):
+    if saved is _TIMEOUT_UNSET:
+        return
+    try:
+        ser.timeout = saved
+    except Exception:
+        return
+
+
+class _nonblocking_reads:
+    """One non-blocking window for a whole wait, not one per poll.
+
+    Restoring the port timeout reconfigures the driver. Doing that on every
+    50 ms poll would glitch the handshake lines. Push once, then each
+    read_available sees timeout 0 and leaves it alone.
+    """
+
+    def __init__(self, ser):
+        self.ser = ser
+        self.saved = _TIMEOUT_UNSET
+
+    def __enter__(self):
+        self.saved = _push_nonblocking(self.ser)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        _pop_timeout(self.ser, self.saved)
+        return False
+
+
+def _wall_budget_spent(start, timeout_s):
+    """True when a blocking read has already used the step budget.
+
+    Elapsed time normally comes from sleep(), so mocked sleep stays fast.
+    Time spent inside ser.read is not in that sum. A banner that keeps
+    arriving must not start another wait after the budget is gone.
+    """
+    try:
+        limit = float(timeout_s)
+    except (TypeError, ValueError):
+        return False
+    if limit <= 0:
+        return False
+    return (time.monotonic() - start) >= (limit + _WALL_BUDGET_GRACE_S)
+
+
 def read_available(ser):
-    """Decode whatever is currently in the serial input buffer."""
+    """Decode whatever is already in the serial input buffer.
+
+    Does not wait for more. See _push_nonblocking.
+    """
     try:
         waiting = int(getattr(ser, "in_waiting", 0) or 0)
     except (TypeError, ValueError, AttributeError):
         waiting = 0
     if waiting <= 0:
         return ""
-    chunk = ser.read(waiting)
+    saved = _push_nonblocking(ser)
+    try:
+        chunk = ser.read(waiting)
+    finally:
+        _pop_timeout(ser, saved)
     if not chunk:
         return ""
     if isinstance(chunk, bytes):
@@ -578,20 +745,22 @@ def wait_for_prompt(
         timeout_s = max(0.0, float(timeout_ms or 0) / 1000.0)
     except (TypeError, ValueError):
         timeout_s = 0.0
-    elapsed = 0.0
-    while True:
-        buf += read_available(ser)
-        if prompt_found(buf, wait_for, wait_for_regex):
-            return True, buf
-        if elapsed >= timeout_s:
-            return False, buf
-        step = WAIT_FOR_POLL_S if timeout_s - elapsed > WAIT_FOR_POLL_S else (
-            timeout_s - elapsed
-        )
-        if step <= 0:
-            return False, buf
-        sleep(step)
-        elapsed += step
+    with _nonblocking_reads(ser):
+        elapsed = 0.0
+        start = time.monotonic()
+        while True:
+            buf += read_available(ser)
+            if prompt_found(buf, wait_for, wait_for_regex):
+                return True, buf
+            if elapsed >= timeout_s or _wall_budget_spent(start, timeout_s):
+                return False, buf
+            step = WAIT_FOR_POLL_S if timeout_s - elapsed > WAIT_FOR_POLL_S else (
+                timeout_s - elapsed
+            )
+            if step <= 0:
+                return False, buf
+            sleep(step)
+            elapsed += step
 
 
 def wait_for_text(ser, needle, timeout_ms, sleep=time.sleep, initial=""):
@@ -786,25 +955,27 @@ def _wait_for_regex(ser, pattern, timeout_ms, sleep=time.sleep, initial=""):
         timeout_s = max(0.0, float(timeout_ms or 0) / 1000.0)
     except (TypeError, ValueError):
         timeout_s = 0.0
-    if timeout_s <= 0:
-        buf += read_available(ser)
-        match = compiled.search(buf)
-        return match is not None, buf, match
-    elapsed = 0.0
-    while True:
-        buf += read_available(ser)
-        match = compiled.search(buf)
-        if match:
-            return True, buf, match
-        if elapsed >= timeout_s:
-            return False, buf, None
-        step = WAIT_FOR_POLL_S if timeout_s - elapsed > WAIT_FOR_POLL_S else (
-            timeout_s - elapsed
-        )
-        if step <= 0:
-            return False, buf, None
-        sleep(step)
-        elapsed += step
+    with _nonblocking_reads(ser):
+        if timeout_s <= 0:
+            buf += read_available(ser)
+            match = compiled.search(buf)
+            return match is not None, buf, match
+        elapsed = 0.0
+        start = time.monotonic()
+        while True:
+            buf += read_available(ser)
+            match = compiled.search(buf)
+            if match:
+                return True, buf, match
+            if elapsed >= timeout_s or _wall_budget_spent(start, timeout_s):
+                return False, buf, None
+            step = WAIT_FOR_POLL_S if timeout_s - elapsed > WAIT_FOR_POLL_S else (
+                timeout_s - elapsed
+            )
+            if step <= 0:
+                return False, buf, None
+            sleep(step)
+            elapsed += step
 
 
 def _read_fresh(ser, seen_stuck):
@@ -852,24 +1023,26 @@ def _poll_until_regex(ser, pattern, timeout_ms, sleep=time.sleep, initial=""):
     except (TypeError, ValueError):
         timeout_s = 0.0
     seen_stuck = set()
-    if timeout_s <= 0:
-        buf += _read_fresh(ser, seen_stuck)
-        match = compiled.search(buf)
-        return match is not None, buf, match
-    elapsed = 0.0
-    while True:
-        buf += _read_fresh(ser, seen_stuck)
-        match = compiled.search(buf)
-        if match:
-            return True, buf, match
-        if elapsed >= timeout_s:
-            return False, buf, None
-        remaining = timeout_s - elapsed
-        step = WAIT_FOR_POLL_S if remaining > WAIT_FOR_POLL_S else remaining
-        if step <= 0:
-            return False, buf, None
-        sleep(step)
-        elapsed += step
+    with _nonblocking_reads(ser):
+        if timeout_s <= 0:
+            buf += _read_fresh(ser, seen_stuck)
+            match = compiled.search(buf)
+            return match is not None, buf, match
+        elapsed = 0.0
+        start = time.monotonic()
+        while True:
+            buf += _read_fresh(ser, seen_stuck)
+            match = compiled.search(buf)
+            if match:
+                return True, buf, match
+            if elapsed >= timeout_s or _wall_budget_spent(start, timeout_s):
+                return False, buf, None
+            remaining = timeout_s - elapsed
+            step = WAIT_FOR_POLL_S if remaining > WAIT_FOR_POLL_S else remaining
+            if step <= 0:
+                return False, buf, None
+            sleep(step)
+            elapsed += step
 
 
 def _identify_early_regex(step):
@@ -934,7 +1107,11 @@ def _run_send_item(ser, item, port, log, sleep, buf, early_regex=None):
     if "send" in item:
         message = "" if item.get("send") is None else str(item.get("send"))
         if message:
-            ser.write(message.encode())
+            _set_write_timeout(ser, write_timeout_for_item(item))
+            error = _write_or_timeout(ser, message.encode())
+            if error:
+                _log_line(log, f"{port} - {error}")
+                return False, buf, error
             _log_line(log, f"{port} - Sent: {format_sent_message(message)}")
     expect = item.get("expect") or ""
     if early_regex and "pause_ms" in item and not expect:
@@ -1063,6 +1240,11 @@ def run_sequence_step(ser, step, port="?", log=None, sleep=time.sleep, early_reg
     """
     if not isinstance(step, dict):
         return True, "", None, None
+    if rtscts_blocked(ser):
+        # Fail before any pause or write. A deasserted CTS would otherwise
+        # block ser.write until the port is closed from somewhere else.
+        _log_line(log, f"{port} - {CTS_NOT_ASSERTED}")
+        return False, "", CTS_NOT_ASSERTED, None
     extra = step.get("retries", 0)
     if isinstance(extra, bool):
         extra = 0
