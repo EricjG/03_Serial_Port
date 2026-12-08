@@ -125,9 +125,9 @@ class ResetSchemaTests(unittest.TestCase):
         self.assertEqual(pulse["reset_state"], "Low")
         self.assertEqual(pulse["pulse_ms"], 100)
         self.assertEqual(pulse["expect"], MB607_WAIT_FOR)
-        self.assertEqual(pulse["timeout_ms"], 1000)
+        self.assertEqual(pulse["timeout_ms"], 500)
         self.assertEqual(hw["pass"]["expect"], MB607_EXPECT)
-        self.assertEqual(hw["pass"]["timeout_ms"], 1000)
+        self.assertEqual(hw["pass"]["timeout_ms"], 500)
         self.assertEqual(hw["retries"], 0)
         self.assertEqual(hw["on_fail"], "stop")
         self.assertEqual(
@@ -385,7 +385,7 @@ class ResetSequenceSuccessTests(FakeSerialTests):
         self.assertIsNotNone(label)
         ser = FakeSerial.instances[0]
         self.assertEqual(ser.written, [b"AT\r", b"AT+GMM\r"])
-        self.assertEqual([call.args[0] for call in slept.call_args_list], [0.5])
+        self.assertEqual([call.args[0] for call in slept.call_args_list], [0.25])
         dtr_open = [
             event[1] for event in ser.events if event[0] == "dtr" and event[2] is True
         ]
@@ -395,9 +395,9 @@ class ResetSequenceSuccessTests(FakeSerialTests):
             _log_lines(app._log),
             [
                 "COM3 - Sent: AT CR",
-                "COM3 - Wait 500 ms",
+                "COM3 - Wait 250 ms",
                 "COM3 - Sent: AT+GMM CR",
-                "COM3 - Wait 500 ms",
+                "COM3 - Wait 250 ms",
             ],
         )
 

@@ -1018,7 +1018,7 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
             app._identify_device_with_defs(
                 "COM5", "1027", {"devices": [sim]}
             )
-        self.assertEqual([call.args[0] for call in slept.call_args_list], [0.5])
+        self.assertEqual([call.args[0] for call in slept.call_args_list], [0.25])
 
     def test_open_failure_logs_error_then_tries_next_baud(self):
         FakeSerial.fail_baudrates = (460800,)
