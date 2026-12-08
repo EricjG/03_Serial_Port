@@ -3809,6 +3809,9 @@ class SerialPortApp:
             shown = choices[key]
             if key == "flow_control":
                 shown = flow_menu_values(shown)
+            # New list every open. A shared tuple (manual-mode slide lists)
+            # is cleared by some Tk builds when the popup combobox is destroyed.
+            shown = list(shown)
             cell, combo = labeled_combo(white, label, vars_by_key[key], shown)
             cell.grid(
                 row=row, column=col, sticky="nw", padx=padx, pady=(0, UI_GAP)
