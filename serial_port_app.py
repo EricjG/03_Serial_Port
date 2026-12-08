@@ -43,6 +43,7 @@ from serial_selector.device_data import (
     match_uart_ic,
     migrate_device,
     parse_usb_id,
+    probe_write_timeout,
     run_device_sequence,
     run_sequence_step,
     scan_controller_ids,
@@ -152,6 +153,8 @@ OPEN_WAIT_STATUS = "Waiting for scan to finish..."
 PORT_OPEN_TIMEOUT = 0.15  # seconds; faster availability probe
 # Read timeout for a close-time power_off open. The step does not wait for
 # a reply; this only caps a read so one stuck port cannot hold the close.
+# open_for_io applies the same budget as write_timeout (see probe_write_timeout)
+# so a CTS wait cannot hold the close either.
 POWER_OFF_TIMEOUT_S = 0.25
 
 # pyserial: ser.dtr = True asserts DTR (this adapter's TTL pin goes LOW);
@@ -212,6 +215,23 @@ def open_serial_idle_dtr(port, **kwargs):
                 f"could not exclusively lock port {port}: {exc}"
             ) from exc
     return ser
+
+
+def open_for_io(port, read_timeout, **kwargs):
+    """Open a port that may write. write_timeout is always set.
+
+    Scan, identify, ping, power_off, and the terminal use this. Without
+    write_timeout, rtscts makes ser.write wait forever while CTS is low.
+    The cap is the read timeout when that is shorter than the floor
+    (power_off), otherwise a small constant. Availability probes do not
+    write and do not come through here.
+    """
+    kwargs = dict(kwargs)
+    kwargs.pop("timeout", None)
+    kwargs.pop("write_timeout", None)
+    kwargs["timeout"] = read_timeout
+    kwargs["write_timeout"] = probe_write_timeout(read_timeout)
+    return open_serial_idle_dtr(port, **kwargs)
 
 
 def _linux_flock_busy(fd):
@@ -3153,7 +3173,7 @@ class SerialPortApp:
     def _reopen_held(self, port):
         try:
             settings = self._serial_settings_from_ui()
-            self._open_serial = open_serial_idle_dtr(port, timeout=1, **settings)
+            self._open_serial = open_for_io(port, 1, **settings)
             self._held_port = port
             return True
         except (serial.SerialException, OSError, ValueError) as exc:
@@ -3591,7 +3611,7 @@ class SerialPortApp:
                 self._show_identifying_device(device, port, baud)
                 try:
                     try:
-                        with open_serial_idle_dtr(port, timeout=2, **settings) as ser:
+                        with open_for_io(port, 2, **settings) as ser:
                             match, reply, probe_error = self._probe_match(ser, device)
                             if probe_error:
                                 self._log_identify_attempt(
@@ -4061,7 +4081,8 @@ class SerialPortApp:
             self._log_power_off_error(port, "no identified serial settings")
             return
         try:
-            with open_serial_idle_dtr(port, **kwargs) as ser:
+            read_timeout = kwargs.pop("timeout", POWER_OFF_TIMEOUT_S)
+            with open_for_io(port, read_timeout, **kwargs) as ser:
                 _ok, _buf, error, _match = run_sequence_step(
                     ser,
                     power_off,
@@ -4628,13 +4649,13 @@ class SerialPortApp:
             return False
         profile = self._open_profile(device, baudrate)
         try:
-            with open_serial_idle_dtr(
+            with open_for_io(
                 port,
+                2,
                 baudrate=baudrate,
                 parity=profile.get("parity", "N"),
                 stopbits=profile.get("stopbits", 1),
                 bytesize=profile.get("bytesize", 8),
-                timeout=2,
                 **serial_flow_kwargs(profile.get("flow_control", "None")),
             ) as ser:
                 ok, _buf, _error, _match = run_sequence_step(
@@ -4722,13 +4743,13 @@ class SerialPortApp:
                 try:
                     try:
                         # Scan probes use the paired data/parity/stop/flow.
-                        with open_serial_idle_dtr(
+                        with open_for_io(
                             port,
+                            2,
                             baudrate=baud,
                             parity=profile.get("parity", "N"),
                             stopbits=profile.get("stopbits", 1),
                             bytesize=profile.get("bytesize", 8),
-                            timeout=2,
                             **serial_flow_kwargs(profile.get("flow_control", "None")),
                         ) as ser:
                             match, reply, probe_error = self._probe_match(ser, device)
