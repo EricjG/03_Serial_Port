@@ -174,18 +174,18 @@ Example:
         "hw_init": {
           "steps": [
             {"pulse": "DTR", "run_state": "High", "reset_state": "Low", "pulse_ms": 100,
-             "expect": "Press CR key for command Debug Mode", "timeout_ms": 500},
+             "expect": "Press CR key for command Debug Mode", "timeout_ms": 1000},
             {"pause_ms": 10},
             {"send": "\r", "pause_ms": 10},
             {"send": "debug\r", "pause_ms": 10},
             {"send": "\r", "pause_ms": 100}
           ],
-          "pass": {"expect": "Enter Command", "timeout_ms": 500},
+          "pass": {"expect": "Enter Command", "timeout_ms": 1000},
           "retries": 0,
           "on_fail": "stop"
         },
         "identify": {
-          "steps": [{"send": "I\r", "pause_ms": 250}],
+          "steps": [{"send": "I\r", "pause_ms": 500}],
           "pass": {"regex": "RevP(?P<revision>\\d+\\.\\d+)\\s+(?P<date>\\d+/\\d+/\\d+)"},
           "device_column": "Revision {revision}",
           "append_response": true,

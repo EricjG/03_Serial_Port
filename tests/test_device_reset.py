@@ -125,9 +125,9 @@ class ResetSchemaTests(unittest.TestCase):
         self.assertEqual(pulse["reset_state"], "Low")
         self.assertEqual(pulse["pulse_ms"], 100)
         self.assertEqual(pulse["expect"], MB607_WAIT_FOR)
-        self.assertEqual(pulse["timeout_ms"], 500)
+        self.assertEqual(pulse["timeout_ms"], 1000)
         self.assertEqual(hw["pass"]["expect"], MB607_EXPECT)
-        self.assertEqual(hw["pass"]["timeout_ms"], 500)
+        self.assertEqual(hw["pass"]["timeout_ms"], 1000)
         self.assertEqual(hw["retries"], 0)
         self.assertEqual(hw["on_fail"], "stop")
         self.assertEqual(
