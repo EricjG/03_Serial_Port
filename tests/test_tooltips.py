@@ -178,23 +178,39 @@ _TIMER_PROBE = textwrap.dedent(
     if tip.tip is not None:
         failures.append("button press did not hide the tip")
 
+    # Bound while enabled. The inactive line is chosen when the tip opens.
     btn.configure(state=tk.DISABLED)
     btn.event_generate("<Enter>")
     sched.fire()
-    if tip.tip is not None:
-        failures.append("disabled widget showed a tip")
-
-    allowed = Tooltip(
-        btn,
-        "Button: Grayed when another app is using the port",
-        show_when_disabled=True,
-        scheduler=sched,
-    )
+    if shown_text(tip) != "** Inactive **\nLine one\nLine two":
+        failures.append(f"disabled tip {shown_text(tip)!r}")
+    tip.hide()
+    btn.configure(state=tk.NORMAL)
     btn.event_generate("<Enter>")
     sched.fire()
-    if shown_text(allowed) != "Grayed when another app is using the port":
-        failures.append(f"disabled exemption text {shown_text(allowed)!r}")
-    allowed.hide()
+    if shown_text(tip) != "Line one\nLine two":
+        failures.append(f"re-enabled tip {shown_text(tip)!r}")
+    tip.hide()
+
+    wrap = tk.Frame(root)
+    wrap.pack()
+    inner = tk.Button(wrap, text="Inner")
+    inner.pack()
+    root.update()
+    inner.configure(state=tk.DISABLED)
+    wrap_sched = FakeScheduler()
+    wrap_tip = Tooltip(inner, "wrapped control", scheduler=wrap_sched)
+    wrap.event_generate("<Enter>")
+    wrap_sched.fire()
+    if shown_text(wrap_tip) != "** Inactive **\nwrapped control":
+        failures.append(f"outline tip {shown_text(wrap_tip)!r}")
+    wrap_tip.hide()
+    inner.configure(state=tk.NORMAL)
+    wrap.event_generate("<Enter>")
+    wrap_sched.fire()
+    if shown_text(wrap_tip) != "wrapped control":
+        failures.append(f"outline enabled tip {shown_text(wrap_tip)!r}")
+    wrap_tip.hide()
 
     mode = {"name": "button"}
 
@@ -278,7 +294,12 @@ _APP_PROBE = textwrap.dedent(
     import tkinter as tk
 
     from serial_port_app import SerialPortApp
-    from serial_selector.tooltips import TOOLTIPS, resolve_tooltip_text, widget_is_disabled
+    from serial_selector.tooltips import (
+        TOOLTIPS,
+        format_tooltip_text,
+        resolve_tooltip_text,
+        widget_is_disabled,
+    )
 
     SerialPortApp.start_initial_scan = lambda self: None
 
@@ -310,18 +331,14 @@ _APP_PROBE = textwrap.dedent(
         for sequence in sequences:
             if not widget.bind(sequence):
                 failures.append(f"{key} missing {sequence}")
-        if widget_is_disabled(widget) and not tip.show_when_disabled:
-            tip.show()
-            if tip.tip is not None:
-                failures.append(f"disabled {key} showed a tip")
-                tip.hide()
-        else:
-            tip.show()
-            text = shown(widget)
-            want = resolve_tooltip_text(TOOLTIPS[key])
-            if text != want:
-                failures.append(f"{key} showed {text!r} != {want!r}")
-            tip.hide()
+        tip.show()
+        text = shown(widget)
+        want = format_tooltip_text(tip.text, widget_is_disabled(widget))
+        if text != want:
+            failures.append(f"{key} showed {text!r} != {want!r}")
+        if widget_is_disabled(widget) and not (text or "").startswith("** Inactive **\n"):
+            failures.append(f"disabled {key} missing inactive line: {text!r}")
+        tip.hide()
 
     if app._in_use_checkbox is app._in_use_header_btn:
         failures.append("In Use checkbox and button are the same widget")
@@ -346,11 +363,10 @@ _APP_PROBE = textwrap.dedent(
 
     if str(app.open_port_button.cget("state")) != str(tk.DISABLED):
         failures.append("startup Open was not disabled")
-    if not app.open_port_button._tooltip.show_when_disabled:
-        failures.append("Open tip is not exempt from the disabled rule")
     app.open_port_button._tooltip.show()
     open_text = shown(app.open_port_button)
-    if open_text != resolve_tooltip_text(TOOLTIPS["open_button"]) or "\n" not in (open_text or ""):
+    want_open = format_tooltip_text(TOOLTIPS["open_button"], True)
+    if open_text != want_open or not (open_text or "").startswith("** Inactive **\n"):
         failures.append(f"grayed Open tip {open_text!r}")
     app.open_port_button._tooltip.hide()
 
@@ -364,18 +380,29 @@ _APP_PROBE = textwrap.dedent(
     if str(app.open_port_button.cget("state")) != str(tk.DISABLED):
         failures.append("In Use Open was not grayed")
     app.open_port_button._tooltip.show()
-    if shown(app.open_port_button) != resolve_tooltip_text(TOOLTIPS["open_button"]):
+    if shown(app.open_port_button) != format_tooltip_text(TOOLTIPS["open_button"], True):
         failures.append("In Use Open hid its tip")
     app.open_port_button._tooltip.hide()
     if not widget_is_disabled(app.identify_button):
         failures.append("Identify was enabled on an In Use port")
     app.identify_button._tooltip.show()
-    if app.identify_button._tooltip.tip is not None:
-        failures.append("disabled Identify showed a tip")
+    if shown(app.identify_button) != format_tooltip_text(TOOLTIPS["identify_button"], True):
+        failures.append("disabled Identify hid its tip")
+    app.identify_button._tooltip.hide()
 
     app.port_data = [("Available", "COM4", None, None, "desc", None)]
     app.update_ports_from_data()
     app._refresh_settings_port_list()
+    if widget_is_disabled(app.settings_summary):
+        failures.append("settings field stayed disabled on an available port")
+    else:
+        app.settings_summary._tooltip.show()
+        enabled_settings = shown(app.settings_summary)
+        if enabled_settings != resolve_tooltip_text(TOOLTIPS["settings_field"]):
+            failures.append(f"enabled settings tip {enabled_settings!r}")
+        if (enabled_settings or "").startswith("** Inactive **"):
+            failures.append("readonly settings field was marked inactive")
+        app.settings_summary._tooltip.hide()
     root.deiconify()
     root.update()
     before = (
@@ -430,6 +457,23 @@ _APP_PROBE = textwrap.dedent(
             if focused is None or str(focused.winfo_toplevel()) != str(win):
                 failures.append(f"focus {focused!r} left the popup")
             flow._tooltip.hide()
+            flow.configure(state="disabled")
+            flow._tooltip.show()
+            inactive_flow = "** Inactive **\n" + resolve_tooltip_text(TOOLTIPS["popup_flow"])
+            if shown(flow) != inactive_flow:
+                failures.append(f"disabled flow tip {shown(flow)!r}")
+            flow._tooltip.hide()
+            flow.configure(state="readonly")
+            preview = app._tooltip_widgets.get("popup_new_settings")
+            if preview is None:
+                failures.append("popup new-settings field is missing")
+            else:
+                preview.configure(state="disabled")
+                preview._tooltip.show()
+                if shown(preview) != format_tooltip_text(preview._tooltip.text, True):
+                    failures.append(f"disabled preview tip {shown(preview)!r}")
+                preview._tooltip.hide()
+                preview.configure(state="readonly")
             root.update()
         win.event_generate("<Escape>")
         root.update()
@@ -579,10 +623,25 @@ class TooltipCopyTests(unittest.TestCase):
             (-1920, 0),
         )
 
-    def test_only_the_open_button_shows_while_disabled(self):
-        from serial_selector.tooltips import SHOW_WHEN_DISABLED
+    def test_inactive_line_is_added_only_when_the_control_is_inactive(self):
+        from serial_selector.tooltips import format_tooltip_text
 
-        self.assertEqual(SHOW_WHEN_DISABLED, frozenset({"open_button"}))
+        self.assertEqual(format_tooltip_text("Scan once", False), "Scan once")
+        self.assertNotIn("** Inactive **", format_tooltip_text("Scan once", False))
+        inactive = format_tooltip_text("Scan once", True)
+        self.assertEqual(inactive, "** Inactive **\nScan once")
+        self.assertEqual(inactive.split("\n", 1)[0], "** Inactive **")
+        multiline = format_tooltip_text("line one\nline two", True)
+        self.assertEqual(multiline.split("\n", 1)[0], "** Inactive **")
+        self.assertEqual(multiline.split("\n", 1)[1], "line one\nline two")
+        self.assertEqual(
+            format_tooltip_text("Button: Scan for ports once and update the list below", False),
+            "Scan for ports once and update the list below",
+        )
+        self.assertEqual(
+            format_tooltip_text(lambda: "Checkbox: line one\nline two", True),
+            "** Inactive **\nline one\nline two",
+        )
 
     def test_tip_sentences_are_not_inline_in_the_app(self):
         from serial_selector.tooltips import TOOLTIPS, resolve_tooltip_text
@@ -592,6 +651,143 @@ class TooltipCopyTests(unittest.TestCase):
             self.assertNotIn(resolve_tooltip_text(raw), source, msg=key)
         self.assertIn("bind_tooltip", source)
         self.assertNotIn("Include ‘In Use’", source)
+
+
+_DISABLED_STATE_PROBE = textwrap.dedent(
+    r"""
+    import sys
+    import tkinter as tk
+    from tkinter import ttk
+
+    from serial_selector.tooltips import Tooltip, widget_is_disabled
+
+    root = tk.Tk()
+    root.withdraw()
+    failures = []
+
+    button = tk.Button(root, text="Go")
+    entry = tk.Entry(root)
+    root.update_idletasks()
+    if widget_is_disabled(button) or widget_is_disabled(entry):
+        failures.append("fresh tk widgets looked disabled")
+    entry.configure(state="readonly")
+    if widget_is_disabled(entry):
+        failures.append("readonly entry looked disabled")
+    button.configure(state=tk.DISABLED)
+    entry.configure(state="disabled")
+    if not widget_is_disabled(button) or not widget_is_disabled(entry):
+        failures.append("disabled tk widgets looked enabled")
+    button.configure(state=tk.NORMAL)
+    entry.configure(state="readonly")
+    if widget_is_disabled(button) or widget_is_disabled(entry):
+        failures.append("re-enabled tk widgets looked disabled")
+
+    combo = ttk.Combobox(root, values=["8"], state="readonly")
+    root.update_idletasks()
+    if not combo.instate(["readonly"]) or widget_is_disabled(combo):
+        failures.append(f"readonly combo looked disabled: {combo.state()!r}")
+    combo.configure(state="disabled")
+    if not widget_is_disabled(combo):
+        failures.append("disabled ttk combo looked enabled")
+    combo.state(["readonly", "disabled"])
+    if not (
+        combo.instate(["readonly"])
+        and combo.instate(["disabled"])
+        and widget_is_disabled(combo)
+    ):
+        failures.append(f"readonly+disabled combo {combo.state()!r}")
+    combo.state(["!disabled", "readonly"])
+    if widget_is_disabled(combo) or not combo.instate(["readonly"]):
+        failures.append(f"cleared combo still inactive {combo.state()!r}")
+
+    wrap = tk.Frame(root)
+    inner = tk.Button(wrap, text="Open")
+    inner.pack()
+    entry_wrap = tk.Frame(root)
+    field = tk.Entry(entry_wrap)
+    field.pack()
+    field.configure(state="readonly")
+    shared = tk.Frame(root)
+    left = tk.Button(shared, text="A")
+    right = tk.Button(shared, text="B")
+    left.pack()
+    right.pack()
+    root.update_idletasks()
+    if widget_is_disabled(wrap) or widget_is_disabled(entry_wrap):
+        failures.append("outline around an enabled control looked disabled")
+    inner.configure(state=tk.DISABLED)
+    if not widget_is_disabled(inner) or not widget_is_disabled(wrap):
+        failures.append("outline did not follow the disabled button")
+    field.configure(state="disabled")
+    if not widget_is_disabled(entry_wrap):
+        failures.append("outline did not follow the disabled entry")
+    field.configure(state="readonly")
+    if widget_is_disabled(entry_wrap):
+        failures.append("readonly entry inside an outline looked disabled")
+    left.configure(state=tk.DISABLED)
+    if widget_is_disabled(shared):
+        failures.append("a frame with two controls followed one disabled child")
+
+    class Scheduler:
+        def __init__(self):
+            self.pending = {}
+            self._n = 0
+
+        def after(self, _ms, callback):
+            self._n += 1
+            self.pending[self._n] = callback
+            return self._n
+
+        def after_cancel(self, token):
+            self.pending.pop(token, None)
+
+        def fire(self):
+            callbacks = list(self.pending.values())
+            self.pending.clear()
+            for callback in callbacks:
+                callback()
+
+    root.deiconify()
+    wrap.pack()
+    root.update()
+    sched = Scheduler()
+    tip = Tooltip(inner, "grayed", scheduler=sched)
+    wrap.event_generate("<Enter>")
+    sched.fire()
+    shown = None if tip.label is None else str(tip.label.cget("text"))
+    if shown != "** Inactive **\ngrayed":
+        failures.append(f"outline hover {shown!r}")
+    tip._on_wrapper_leave("NotifyInferior")
+    if tip.tip is None:
+        failures.append("moving onto the control hid the outline tip")
+    wrap.event_generate("<Leave>")
+    if tip.tip is not None:
+        failures.append("leaving the outline kept the tip")
+    inner.configure(state=tk.NORMAL)
+    wrap.event_generate("<Enter>")
+    sched.fire()
+    shown = None if tip.label is None else str(tip.label.cget("text"))
+    if shown != "grayed":
+        failures.append(f"enabled outline hover {shown!r}")
+    tip.hide()
+
+    root.destroy()
+    if failures:
+        sys.stderr.write("\n".join(failures) + "\n")
+        raise SystemExit(1)
+    """
+)
+
+
+class TooltipDisabledStateTests(unittest.TestCase):
+    @unittest.skipUnless(_tk_available(), "Tk display required (use xvfb-run on Linux)")
+    def test_tk_ttk_and_outline_disabled_state(self):
+        result = _run_probe(_DISABLED_STATE_PROBE)
+        self.assertEqual(
+            result.returncode,
+            0,
+            msg=result.stderr or result.stdout or "disabled-state probe failed",
+        )
 
 
 class TooltipBehaviorTests(unittest.TestCase):
