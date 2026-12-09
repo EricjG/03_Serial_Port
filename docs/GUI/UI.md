@@ -25,7 +25,7 @@ Version: 3.23 — Dec 2, 2026: Settings keyboard, scan label, window memory, unp
 ## Tooltips
 - Hover text for the main window and the Port Settings popup is the `TOOLTIPS` dictionary in `tooltips.py`. Widget code does not contain the tip sentences.
 - A tip opens after about 500 ms, just below and to the right of the pointer, on a pale-yellow `#FFFFE1` window. It closes when the pointer leaves, a mouse button is pressed, or the control is destroyed.
-- Disabled controls do not show a tip. The Open/Close/In Use button still does: its tip explains the grayed In Use state.
+- Inactive controls still show a tip, in the main window and the Port Settings popup. A control is inactive when it is disabled, including a readonly field that has been disabled. The first line is exactly `** Inactive **`, then the usual tip. The state is read when the tip opens, so a control that switches between enabled and disabled gets the matching text.
 - In Use, Scan Ports, and Scan Devices are a checkbox on a button. The checkbox and the button each have their own sentence.
 
 ## Title strip

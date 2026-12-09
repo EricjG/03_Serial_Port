@@ -2,6 +2,7 @@
 
 All tip copy lives in ``TOOLTIPS``. ``Tooltip`` draws one pale-yellow window
 after a short hover delay. Widget code passes a key, not a sentence.
+A disabled control still gets that tip; its first line is ``** Inactive **``.
 """
 
 from __future__ import annotations
@@ -21,8 +22,12 @@ TOOLTIP_OFFSET_Y = 18
 # mode) still carries the deck's column label.
 _TIP_PREFIXES = ("Checkbox: ", "Button: ")
 
-# Grayed Open/Close/In Use still shows its tip; the sentence explains the gray.
-SHOW_WHEN_DISABLED = frozenset({"open_button"})
+# First line when the control is disabled at the moment the tip opens.
+INACTIVE_TOOLTIP_LINE = "** Inactive **"
+
+# Outline frames. A disabled control on Windows often gets no pointer events;
+# the frame around it still does. A tip on that frame uses the inner control.
+_FRAME_CLASSES = frozenset({"Frame", "Labelframe", "TFrame", "TLabelframe"})
 
 # Port Settings dialog field key -> TOOLTIPS key.
 POPUP_FIELD_TOOLTIPS = {
@@ -115,19 +120,68 @@ def resolve_tooltip_text(text):
     return text
 
 
-def widget_is_disabled(widget):
-    """True when the control is disabled right now (readonly is not disabled)."""
+def format_tooltip_text(text, inactive):
+    """Plain tip, or ``** Inactive **`` and then the tip.
+
+    ``inactive`` is the control's state when the tip is shown, not when the
+    tip was bound. Active returns the sentence alone. Inactive puts
+    ``** Inactive **`` on the first line and the sentence under it.
+    """
+    body = resolve_tooltip_text(text)
+    if not inactive:
+        return body
+    return INACTIVE_TOOLTIP_LINE + "\n" + body
+
+
+def _frame_class(widget):
     try:
-        if not widget.winfo_exists():
-            return True
+        return str(widget.winfo_class()) in _FRAME_CLASSES
     except tk.TclError:
-        return True
+        return False
+
+
+def _sole_child(widget):
+    """The only control inside an outline frame, or None."""
+    if not _frame_class(widget):
+        return None
     try:
-        instate = getattr(widget, "instate", None)
-        if callable(instate) and instate(["disabled"]):
-            return True
+        children = widget.winfo_children()
     except tk.TclError:
-        return True
+        return None
+    if len(children) != 1:
+        return None
+    return children[0]
+
+
+def _outline_wrapper(widget):
+    """Frame that exists only to draw the outline around this control."""
+    try:
+        parent = widget.master
+    except tk.TclError:
+        return None
+    if parent is None:
+        return None
+    child = _sole_child(parent)
+    if child is None or not _same_widget(child, widget):
+        return None
+    return parent
+
+
+def _state_is_disabled(widget):
+    """Tk ``state == disabled`` or ttk ``instate(['disabled'])``.
+
+    Readonly is not disabled. A ttk control can be both; the disabled flag
+    is what counts. ttk's ``cget("state")`` is a write-mostly option and can
+    stay at the last configured value after ``state()`` changes the flags, so
+    a widget with ``instate`` is judged only by that. A widget with no state
+    option (a frame, a label) is not disabled by itself.
+    """
+    instate = getattr(widget, "instate", None)
+    if callable(instate):
+        try:
+            return bool(instate(["disabled"]))
+        except tk.TclError:
+            return True
     try:
         state = widget.cget("state")
     except tk.TclError:
@@ -135,6 +189,26 @@ def widget_is_disabled(widget):
     if isinstance(state, (tuple, list)):
         return "disabled" in {str(item) for item in state}
     return str(state) == str(tk.DISABLED)
+
+
+def widget_is_disabled(widget):
+    """True when the control is disabled right now (readonly is not disabled).
+
+    Called when the tip opens, so a control that toggles enabled and disabled
+    is judged then. A tip bound to an outline frame checks the control inside
+    that frame.
+    """
+    try:
+        if not widget.winfo_exists():
+            return True
+    except tk.TclError:
+        return True
+    if _state_is_disabled(widget):
+        return True
+    child = _sole_child(widget)
+    if child is not None:
+        return widget_is_disabled(child)
+    return False
 
 
 def clamp_tooltip_origin(
@@ -420,14 +494,12 @@ class Tooltip:
         widget,
         text,
         delay_ms=TOOLTIP_DELAY_MS,
-        show_when_disabled=False,
         scheduler=None,
         pointer=None,
     ):
         self.widget = widget
         self.text = text
         self.delay_ms = delay_ms
-        self.show_when_disabled = show_when_disabled
         self._scheduler = scheduler
         self._pointer = pointer
         self._after_id = None
@@ -436,10 +508,35 @@ class Tooltip:
         self.label = None
         self.key = None
         widget._tooltip = self
+        self._bind_pointer(widget)
+        widget.bind("<Destroy>", self._on_destroy, add="+")
+        # Disabled tk widgets on Windows do not receive pointer events. The
+        # outline frame does, and entering the control does not Leave that frame.
+        wrapper = _outline_wrapper(widget)
+        self._wrapper = wrapper
+        if wrapper is not None:
+            wrapper.bind("<Enter>", self._on_enter, add="+")
+            wrapper.bind("<ButtonPress>", self._on_press, add="+")
+            self._bind_wrapper_leave(wrapper)
+
+    def _bind_pointer(self, widget):
         widget.bind("<Enter>", self._on_enter, add="+")
         widget.bind("<Leave>", self._on_leave, add="+")
         widget.bind("<ButtonPress>", self._on_press, add="+")
-        widget.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _bind_wrapper_leave(self, wrapper):
+        """Hide on Leave unless the pointer only moved onto the inner control.
+
+        Tk's Event object has no detail field. NotifyInferior means the
+        pointer entered a child of the outline and is still over the control.
+        """
+        callback = wrapper.register(self._on_wrapper_leave)
+        wrapper.tk.call("bind", wrapper._w, "<Leave>", f"+{callback} %d")
+
+    def _on_wrapper_leave(self, detail):
+        if str(detail) == "NotifyInferior":
+            return
+        self.hide()
 
     def _on_enter(self, event=None):
         if event is not None:
@@ -554,10 +651,14 @@ class Tooltip:
                     return
             except tk.TclError:
                 self.tip = None
-        if not self.show_when_disabled and widget_is_disabled(widget):
-            return
-        text = resolve_tooltip_text(self.text)
-        if text == "":
+        # State at show time: the same control is enabled and disabled later.
+        inactive = widget_is_disabled(widget)
+        text = format_tooltip_text(self.text, inactive)
+        if inactive:
+            _marker, sep, body = text.partition("\n")
+            if sep == "" or body == "":
+                return
+        elif text == "":
             return
 
         grab = _current_grab(widget)
@@ -657,7 +758,6 @@ def bind_tooltip(widget, key, scheduler=None, pointer=None):
     tip = Tooltip(
         widget,
         current,
-        show_when_disabled=key in SHOW_WHEN_DISABLED,
         scheduler=scheduler,
         pointer=pointer,
     )
