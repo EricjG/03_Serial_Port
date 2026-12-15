@@ -353,6 +353,8 @@ class DevicesJsonLoadTests(unittest.TestCase):
 
 class VendorIdMatchTests(unittest.TestCase):
     def test_known_vendor_ids_select_the_expected_models(self):
+        # VID only: a controller that lists a PID still matches when the port
+        # PID is unknown. A different VID does not.
         self.assertEqual(
             [d["model"] for d in _devices_for_vid("1027")],
             ["SIM7080", "HMP4040"],
@@ -364,12 +366,11 @@ class VendorIdMatchTests(unittest.TestCase):
             ],
             [
                 ("MB607", [460800, 115200]),
-                ("HMP4040", [115200, 38400, 19200, 9600]),
             ],
         )
         self.assertEqual(
             [d["model"] for d in _devices_for_vid("0x10C4")],
-            ["MB607", "HMP4040"],
+            ["MB607"],
         )
         self.assertEqual(
             [d["model"] for d in _devices_for_vid("0x067B")],
@@ -377,32 +378,39 @@ class VendorIdMatchTests(unittest.TestCase):
         )
         self.assertEqual(
             [d["model"] for d in _devices_for_vid("4592")],
-            ["HMP4040", "S-Woom32"],
+            ["S-Woom32"],
         )
 
-    def test_hmp4040_is_tried_on_every_port(self):
-        """RS-232: the port VID is the adapter's, or none. No Hameg USB id."""
+    def test_hmp4040_matches_ho720_usb_and_prolific_rs232(self):
+        """HO720 USB (0x0403:0xED72) and the Prolific RS-232 cable (0x067B:0x2303).
+
+        The Prolific pair is the same cable the MB607 lists. Other adapters,
+        and a port with no USB ID, are not probed.
+        """
         hmp = _device_by_model("HMP4040")
-        self.assertEqual(hmp["controllers"], [])
+        self.assertEqual(
+            hmp["controllers"],
+            [
+                {"vid": "0x0403", "pid": "0xED72"},
+                {"vid": "0x067B", "pid": "0x2303"},
+            ],
+        )
         self.assertEqual(hmp["serial_parameters"]["flow_control"], "RTS/CTS")
         self.assertEqual(
             hmp["serial_parameters"]["baud_rates"],
             [115200, 38400, 19200, 9600],
         )
-        self.assertEqual(
-            [d["model"] for d in _devices_for_vid("9999")],
-            ["HMP4040"],
-        )
-        self.assertEqual(
-            [d["model"] for d in _devices_for_vid("Unknown")],
-            ["HMP4040"],
-        )
-        self.assertEqual(
-            [d["model"] for d in _devices_for_vid(None)],
-            ["HMP4040"],
-        )
-        self.assertTrue(device_matches_ids(hmp, None))
-        self.assertTrue(device_matches_ids(hmp, "0x0403", "0x6001"))
+        self.assertTrue(device_matches_ids(hmp, "0x0403", "0xED72"))
+        self.assertTrue(device_matches_ids(hmp, "0x0403:0xED72"))
+        self.assertTrue(device_matches_ids(hmp, "0x067B", "0x2303"))
+        self.assertFalse(device_matches_ids(hmp, "0x0403", "0x6001"))
+        self.assertFalse(device_matches_ids(hmp, "0x10C4", "0xEA60"))
+        self.assertFalse(device_matches_ids(hmp, "9999"))
+        self.assertFalse(device_matches_ids(hmp, "Unknown"))
+        self.assertFalse(device_matches_ids(hmp, None))
+        self.assertEqual([d["model"] for d in _devices_for_vid("9999")], [])
+        self.assertEqual([d["model"] for d in _devices_for_vid("Unknown")], [])
+        self.assertEqual([d["model"] for d in _devices_for_vid(None)], [])
 
     def test_vendor_id_int_and_str_are_the_same_match(self):
         self.assertTrue(SerialPortApp._vendor_id_in_list(4292, ["4292"]))
@@ -563,6 +571,15 @@ class RegexAndDeviceColumnTests(unittest.TestCase):
             app._driver_or_device_column(
                 "Available",
                 None,
+                "HAMEG HO720 USB Serial Port (VCP)",
+                "0x0403:0xED72",
+            ),
+            "HAMEG HO720 USB Serial Port",
+        )
+        self.assertEqual(
+            app._driver_or_device_column(
+                "Available",
+                None,
                 "Some other adapter",
                 "0x0000:0x0001",
             ),
@@ -712,41 +729,67 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
         self.assertEqual(baud, 115200)
         self.assertEqual(FakeSerial.instances[0].written, [b"AT\r", b"AT+GMM\r"])
 
-    def test_unknown_vendor_id_probes_hmp4040_and_ignores_other_replies(self):
-        FakeSerial.response = b"SIMCOM_SIM7080"
+    def test_unknown_vendor_id_does_not_probe_hmp4040(self):
+        FakeSerial.response = b"HAMEG,HMP4040,023226339,HW50020001/SW2.51\n"
         label, baud = self._identify("COM5", "9999")
         self.assertIsNone(label)
         self.assertIsNone(baud)
-        hmp = _device_by_model("HMP4040")
-        self.assertEqual(
-            [inst.kwargs.get("baudrate") for inst in FakeSerial.instances],
-            hmp["serial_parameters"]["baud_rates"],
-        )
-        for inst in FakeSerial.instances:
-            self.assertEqual(inst.written, [b"*IDN?\n", HMP4040_POWER_OFF])
-            self.assertTrue(inst.kwargs.get("rtscts"))
-            self.assertFalse(inst.kwargs.get("dsrdtr"))
-            self.assertFalse(inst.kwargs.get("xonxoff"))
-
-    def test_hmp4040_real_idn_identifies_on_a_port_with_no_hameg_vid(self):
-        FakeSerial.response = b"HAMEG,HMP4040,023226339,HW50020001/SW2.51\n"
+        self.assertEqual(FakeSerial.instances, [])
         label, baud = self._identify("COM5", None)
+        self.assertIsNone(label)
+        self.assertIsNone(baud)
+        self.assertEqual(FakeSerial.instances, [])
+
+    def _assert_hmp_idn_open(self, port_id):
+        hmp_opens = [
+            inst
+            for inst in FakeSerial.instances
+            if b"*IDN?\n" in inst.written
+        ]
+        self.assertEqual(len(hmp_opens), 1)
+        inst = hmp_opens[0]
+        self.assertEqual(inst.kwargs.get("baudrate"), 115200)
+        self.assertTrue(inst.kwargs.get("rtscts"))
+        self.assertFalse(inst.kwargs.get("dsrdtr"))
+        self.assertFalse(inst.kwargs.get("xonxoff"))
+        self.assertEqual(inst.written, [b"*IDN?\n", HMP4040_POWER_OFF])
+        self.assertEqual(port_id, inst.kwargs.get("port") or inst.port)
+
+    def test_hmp4040_real_idn_identifies_on_ho720_and_prolific(self):
+        reply = b"HAMEG,HMP4040,023226339,HW50020001/SW2.51\n"
+        FakeSerial.response = reply
+        label, baud = self._identify("COM13", "0x0403:0xED72")
         self.assertEqual(label, "R&S HMP4040")
         self.assertEqual(baud, 115200)
-        self.assertEqual(FakeSerial.instances[0].kwargs.get("baudrate"), 115200)
-        self.assertTrue(FakeSerial.instances[0].kwargs.get("rtscts"))
-        self.assertFalse(FakeSerial.instances[0].kwargs.get("dsrdtr"))
-        self.assertFalse(FakeSerial.instances[0].kwargs.get("xonxoff"))
-        self.assertEqual(
-            FakeSerial.instances[0].written, [b"*IDN?\n", HMP4040_POWER_OFF]
-        )
-        self.assertEqual(len(FakeSerial.instances), 1)
+        self._assert_hmp_idn_open("COM13")
+        # SIM7080 matches every 0x0403 product, so it is probed before the supply.
+        self.assertEqual(FakeSerial.instances[0].written, [b"AT\r", b"AT+GMM\r"])
+        self.assertFalse(FakeSerial.instances[0].kwargs.get("rtscts"))
+
+        FakeSerial.instances = []
+        label, baud = self._identify("COM8", "0x067B:0x2303")
+        self.assertEqual(label, "R&S HMP4040")
+        self.assertEqual(baud, 115200)
+        self._assert_hmp_idn_open("COM8")
+        # The Prolific cable is also the MB607's. That probe runs first and misses.
+        self.assertGreaterEqual(len(FakeSerial.instances), 2)
+        self.assertFalse(any(b"*IDN?\n" in inst.written for inst in FakeSerial.instances[:-1]))
 
     def test_other_hmp_model_does_not_identify(self):
         FakeSerial.response = b"HAMEG,HMP3030,023226339,HW50020001/SW2.51\n"
-        label, baud = self._identify("COM5", "0x0403:0x6001")
+        label, baud = self._identify("COM13", "0x0403:0xED72")
         self.assertIsNone(label)
         self.assertIsNone(baud)
+        idn_opens = [inst for inst in FakeSerial.instances if b"*IDN?\n" in inst.written]
+        self.assertEqual(
+            [inst.kwargs.get("baudrate") for inst in idn_opens],
+            [115200, 38400, 19200, 9600],
+        )
+        FakeSerial.instances = []
+        label, baud = self._identify("COM3", "0x0403:0x6001")
+        self.assertIsNone(label)
+        self.assertIsNone(baud)
+        self.assertFalse(any(b"*IDN?\n" in inst.written for inst in FakeSerial.instances))
 
     def test_empty_controllers_are_tried_on_any_port(self):
         empty = {
@@ -957,9 +1000,21 @@ class IdentifyWithMockSerialTests(FakeSerialTests):
         app.port_data = [("Open", "COM3", "0x0403:0x6001", None, "FTDI", None)]
         self.assertTrue(app._device_allowed_on_port(_device_by_model("SIM7080"), "COM3"))
         self.assertFalse(app._device_allowed_on_port(_device_by_model("MB607"), "COM3"))
-        self.assertTrue(app._device_allowed_on_port(_device_by_model("HMP4040"), "COM3"))
+        self.assertFalse(app._device_allowed_on_port(_device_by_model("HMP4040"), "COM3"))
         self.assertTrue(app._device_allowed_on_port({"controllers": []}, "COM3"))
         self.assertTrue(app._device_allowed_on_port({}, "COM3"))
+        app.port_data = [
+            ("Available", "COM13", "0x0403:0xED72", None, "HAMEG HO720", None)
+        ]
+        self.assertTrue(app._device_allowed_on_port(_device_by_model("HMP4040"), "COM13"))
+        self.assertTrue(app._device_allowed_on_port(_device_by_model("SIM7080"), "COM13"))
+        self.assertFalse(app._device_allowed_on_port(_device_by_model("MB607"), "COM13"))
+        app.port_data = [
+            ("Available", "COM8", "0x067B:0x2303", None, "Prolific", None)
+        ]
+        self.assertTrue(app._device_allowed_on_port(_device_by_model("HMP4040"), "COM8"))
+        self.assertTrue(app._device_allowed_on_port(_device_by_model("MB607"), "COM8"))
+        self.assertFalse(app._device_allowed_on_port(_device_by_model("SIM7080"), "COM8"))
 
     def test_empty_regex_device_is_not_identified(self):
         FakeSerial.response = b"anything"

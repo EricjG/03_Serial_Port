@@ -92,7 +92,7 @@ Three JSON files sit in `data/`:
 | `serial_ports.json` | USB-serial **chip** catalog (port hardware) | Port VID/PID. If `pid` is omitted, any PID from that VID matches |
 | `devices_info.json` | What the **device** is and supports (no detection commands) | `manufacturer` + `model` (same strings as `devices.json`) |
 
-`serial_ports.json` currently lists the FTDI FT232R on Eric's COM3 (`0x0403:0x6001`), the Prolific PL2303 on COM8 (`0x067B:0x2303`), and the Silicon Labs CP210x (`0x10C4:0xEA60`) used by the MB607. Matching is by VID/PID only; COM names in `documents.note_short` are notes for people, not keys.
+`serial_ports.json` currently lists the FTDI FT232R on Eric's COM3 (`0x0403:0x6001`), the HAMEG HO720 USB serial port (`0x0403:0xED72`), the Prolific PL2303 on COM8 (`0x067B:0x2303`), and the Silicon Labs CP210x (`0x10C4:0xEA60`) used by the MB607. Matching is by VID/PID only; COM names in `documents.note_short` are notes for people, not keys. The HMP4040 lists both the HO720 and that Prolific cable (the RS-232 lead shared with the MB607); it is not probed on every port.
 
 A missing or invalid file shows a message and does not crash. If `devices.json` already has an error on Device Status, later file errors are logged and the app stays usable with a null match.
 
