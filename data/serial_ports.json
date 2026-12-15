@@ -131,6 +131,39 @@
       "documents": {
         "note_short": "Catalog entry for the MB607's CP210x adapter (VID 0x10C4, PID 0xEA60). Not on Eric's PC at the Nov 25 scan."
       }
+    },
+    {
+      "manufacturer": "HAMEG",
+      "model": "HO720 USB Serial Port",
+      "vid": "0x0403",
+      "pid": "0xED72",
+      "serial_parameters": {
+        "min_baud": 300,
+        "max_baud": 3000000,
+        "baud_rates": [300, 1200, 2400, 4800, 9600, 14400, 19200, 28800, 38400, 57600, 115200, 230400, 460800, 921600],
+        "data_bits": [7, 8],
+        "stop_bits": [1, 2],
+        "parity": ["None", "Even", "Odd", "Mark", "Space"],
+        "flow_control": ["None", "XON/XOFF", "RTS/CTS"]
+      },
+      "hardware": {
+        "total_pins": 9,
+        "interfaces": ["DB9-Male"],
+        "pins": [
+          {"signal": "DCD", "pin": 1, "voltage": "±12", "current": "NA"},
+          {"signal": "RXD", "pin": 2, "voltage": "±12", "current": "NA"},
+          {"signal": "TXD", "pin": 3, "voltage": "±12", "current": "NA"},
+          {"signal": "DTR", "pin": 4, "voltage": "±12", "current": "NA"},
+          {"signal": "GND", "pin": 5, "voltage": "0.0", "current": "NA"},
+          {"signal": "DSR", "pin": 6, "voltage": "±12", "current": "NA"},
+          {"signal": "RTS", "pin": 7, "voltage": "±12", "current": "NA"},
+          {"signal": "CTS", "pin": 8, "voltage": "±12", "current": "NA"},
+          {"signal": "RI", "pin": 9, "voltage": "±12", "current": "NA"}
+        ]
+      },
+      "documents": {
+        "note_short": "FTDI virtual COM port on the HAMEG HO720 dual USB/RS-232 interface (custom PID 0xED72). Matches Eric's COM13 (HAMEG HO720 USB Serial Port (VCP))."
+      }
     }
   ]
 }

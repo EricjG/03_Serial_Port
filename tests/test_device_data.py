@@ -632,7 +632,25 @@ class DeviceColumnTests(unittest.TestCase):
             "SIMCom SIM7080",
         )
         hmp = next(d for d in payload["devices"] if d["model"] == "HMP4040")
-        self.assertEqual(hmp["controllers"], [])
+        self.assertEqual(
+            hmp["controllers"],
+            [
+                {"vid": "0x0403", "pid": "0xED72"},
+                {"vid": "0x067B", "pid": "0x2303"},
+            ],
+        )
+        self.assertTrue(device_matches_ids(hmp, "0x0403", "0xED72"))
+        self.assertTrue(device_matches_ids(hmp, "0x0403:0xED72"))
+        self.assertTrue(device_matches_ids(hmp, "0x067B", "0x2303"))
+        self.assertTrue(device_matches_ids(hmp, "0x067B:0x2303"))
+        self.assertFalse(device_matches_ids(hmp, "0x0403", "0x6001"))
+        self.assertFalse(device_matches_ids(hmp, "0x10C4", "0xEA60"))
+        self.assertFalse(device_matches_ids(hmp, "9999"))
+        self.assertFalse(device_matches_ids(hmp, None))
+        self.assertFalse(device_matches_ids(hmp, "Unknown"))
+        # A port that reports the VID and no PID still matches (existing rule).
+        self.assertTrue(device_matches_ids(hmp, "0x0403"))
+        self.assertTrue(device_matches_ids(hmp, "0x067B"))
         self.assertEqual(
             hmp["serial_parameters"]["baud_rates"],
             [115200, 38400, 19200, 9600],
@@ -732,6 +750,7 @@ class SerialPortsFileTests(unittest.TestCase):
         self.assertEqual(payload["serial_ports"][0]["pid"], "0x0000")
         self.assertTrue(is_unknown_uart_ic(payload["serial_ports"][0]))
         self.assertIn("FT232R/RL/RQ", models)
+        self.assertIn("HO720 USB Serial Port", models)
         self.assertIn("PL2303HX/TA/SA/RA", models)
         self.assertIn("CP210x (CP2102/2104/2105/2108)", models)
         unknown_flow = payload["serial_ports"][0]["serial_parameters"]["flow_control"]
@@ -830,6 +849,10 @@ class SerialPortsFileTests(unittest.TestCase):
         ftdi = match_uart_ic(ics, "0x0403", "0x6001")
         self.assertEqual(ftdi["manufacturer"], "FTDI")
         self.assertEqual(uart_ic_label(ftdi), "FTDI FT232R/RL/RQ")
+        ho720 = match_uart_ic(ics, "0x0403", "0xED72")
+        self.assertEqual(ho720["manufacturer"], "HAMEG")
+        self.assertEqual(uart_ic_label(ho720), "HAMEG HO720 USB Serial Port")
+        self.assertEqual(match_uart_ic(ics, "0x0403:0xED72")["model"], "HO720 USB Serial Port")
         unknown = match_uart_ic(ics, "0x0403", "0x9999")
         self.assertEqual(unknown["model"], "Port")
         self.assertTrue(is_unknown_uart_ic(unknown))
@@ -857,7 +880,7 @@ class SerialPortsFileTests(unittest.TestCase):
         with open(SERIAL_PORTS_JSON, encoding="utf-8") as handle:
             raw = json.load(handle)
         expected = default_db9_hardware()
-        self.assertEqual(len(raw["serial_ports"]), 4)
+        self.assertEqual(len(raw["serial_ports"]), 5)
         for entry in raw["serial_ports"]:
             self.assertEqual(entry["hardware"], expected, msg=entry["model"])
             self.assertNotIn("signal_lines", entry)

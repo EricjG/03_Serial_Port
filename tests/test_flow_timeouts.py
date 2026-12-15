@@ -20,6 +20,7 @@ from serial_selector.device_data import (
     WRITE_TIMED_OUT,
     probe_write_timeout,
     run_device_sequence,
+    run_sequence_step,
     write_timeout_for_item,
 )
 from serial_port_app import POWER_OFF_TIMEOUT_S, open_for_io
@@ -176,6 +177,33 @@ class RtsCtsProbeTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(ser.written, [b"AT\r"])
 
+    def test_shipped_hmp4040_fails_fast_when_cts_is_low(self):
+        """The catalog supply opens with RTS/CTS. A VCP that reports CTS low
+        never sends *IDN? or the ping. Flow control is unchanged; this locks
+        the current fail-fast so a bench miss is explained by the log line.
+        """
+        hmp = _device_by_model("HMP4040")
+        ser = _Port(cts=False, rtscts=True, force_block_write=True, block_write_s=2.0)
+        started = time.monotonic()
+        match, _buf, error = run_device_sequence(ser, hmp, port="COM13", sleep=time.sleep)
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 0.2)
+        self.assertIsNone(match)
+        self.assertEqual(error, CTS_NOT_ASSERTED)
+        self.assertEqual(ser.written, [])
+
+        ping = hmp["sequence"]["ping"]
+        ser = _Port(cts=False, rtscts=True, force_block_write=True, block_write_s=2.0)
+        started = time.monotonic()
+        ok, _buf, error, _match = run_sequence_step(
+            ser, ping, port="COM13", sleep=time.sleep
+        )
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 0.2)
+        self.assertFalse(ok)
+        self.assertEqual(error, CTS_NOT_ASSERTED)
+        self.assertEqual(ser.written, [])
+
     def test_cts_high_still_sends(self):
         ser = _Port(cts=True, rtscts=True, raise_on_write=False)
         device = _device(identify=_step("*IDN?\n", 0, regex="HMP4040"))
@@ -301,7 +329,9 @@ class OpenWriteTimeoutTests(FakeSerialTests):
         app._log_cont = MagicMock()
         app._log_lock = __import__("threading").Lock()
         app.root = MagicMock()
-        app.port_data = []
+        app.port_data = [
+            ("Available", "COM12", "0x0403:0xED72", None, "HAMEG HO720", None)
+        ]
         settings = {
             "baudrate": 115200,
             "parity": "N",

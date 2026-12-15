@@ -124,7 +124,16 @@
       "type": "Power Supply",
       "short_description": "4-CHN Power Supply",
       "long_description": "",
-      "controllers": [],
+      "controllers": [
+        {
+          "vid": "0x0403",
+          "pid": "0xED72"
+        },
+        {
+          "vid": "0x067B",
+          "pid": "0x2303"
+        }
+      ],
       "serial_parameters": {
         "baud_rates": [115200, 38400, 19200, 9600],
         "data_bits": 8,

@@ -222,10 +222,10 @@ class PingSchemaTests(unittest.TestCase):
 
 
 class PingRecheckTests(FakeSerialTests):
-    def _port(self):
-        return MagicMock(device="COM8", vid=0x10C4, pid=0xEA60, description="CP210x")
+    def _port(self, vid=0x10C4, pid=0xEA60):
+        return MagicMock(device="COM8", vid=vid, pid=pid, description="CP210x")
 
-    def _scan_app(self, row, device, *, identified=True, definitions=None):
+    def _scan_app(self, row, device, *, identified=True, definitions=None, vid=0x10C4, pid=0xEA60):
         app = _bare_app()
         app._log = MagicMock()
         app._log_cont = MagicMock()
@@ -239,7 +239,7 @@ class PingRecheckTests(FakeSerialTests):
         app._port_bottom_status_by_port = {}
         app._held_port = None
         app._devices_load_error = None
-        port = self._port()
+        port = self._port(vid, pid)
         app._comports_by_device = MagicMock(return_value=([port], {port.device: port}))
         app.update_ports_from_data = MagicMock()
         app._refresh_identified_device_message = MagicMock()
@@ -446,7 +446,7 @@ class PingRecheckTests(FakeSerialTests):
         hmp = _device_by_model("HMP4040")
         label = "R&S HMP4040 4-CHN Power Supply"
         row = _row(name=label, baud=115200)
-        app = self._scan_app(row, hmp)
+        app = self._scan_app(row, hmp, vid=0x067B, pid=0x2303)
         FakeSerial.response = b"1\n"
         self._run_scan(app)
         self.assertEqual(app.port_data[0], row)
@@ -465,7 +465,9 @@ class PingRecheckTests(FakeSerialTests):
     def test_hmp_ping_no_reply_clears_the_identified_row(self):
         hmp = _device_by_model("HMP4040")
         label = "R&S HMP4040 4-CHN Power Supply"
-        app = self._scan_app(_row(name=label, baud=115200), hmp)
+        app = self._scan_app(
+            _row(name=label, baud=115200), hmp, vid=0x067B, pid=0x2303
+        )
         app.serial_ports = {"serial_ports": []}
         app.devices_info = {"devices": []}
         app._device_entries = [label]
