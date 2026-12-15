@@ -52,7 +52,7 @@
       "short_description": "4-CHN Power Supply",
       "long_description": "",
       "serial_parameters": {
-        "baud_rates": [115200, 9600, 19200, 38400, 57600],
+        "baud_rates": [9600, 19200, 38400, 57600, 115200],
         "data_bits": [8],
         "stop_bits": [1],
         "parity": ["None"],
